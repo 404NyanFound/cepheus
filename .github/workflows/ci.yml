@@ -44,8 +44,9 @@ jobs:
           if (Test-Path src/EdGps.Server/wwwroot) { Remove-Item -Recurse -Force src/EdGps.Server/wwwroot }
           Copy-Item -Recurse -Force src/edgps-ui/dist src/EdGps.Server/wwwroot
 
-      - name: Build .NET 11 Release solution
+      - name: Build .NET 11 Release solution & run xUnit tests
         env:
           DOTNET_CLI_TELEMETRY_OPTOUT: '1'
         run: |
           dotnet build EdGps.sln -c Release --nologo
+          dotnet test src/EdGps.Tests/EdGps.Tests.csproj -c Release --no-build --nologo

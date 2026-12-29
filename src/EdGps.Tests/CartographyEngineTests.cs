@@ -35,7 +35,7 @@ public sealed class CartographyEngineTests : IDisposable
     }
 
     [Fact]
-    public void NonDestructiveUpsert_PreservesFirstDiscoveryOnCmdrRevisit_AndRespectsEdsmOverride()
+    public async Task NonDestructiveUpsert_PreservesFirstDiscoveryOnCmdrRevisit_AndRespectsEdsmOverride()
     {
         using var db = new CartographyDatabase(_tempDbPath);
         var processor = new JournalEventProcessor();
@@ -47,13 +47,13 @@ public sealed class CartographyEngineTests : IDisposable
         // Revisit after CMDR sold data -> WasDiscovered flips to true in-game!
         const string scanRevisit = """{ "timestamp":"2026-12-25T10:00:00Z", "event":"Scan", "ScanType":"Detailed", "BodyName":"Eodgorph NX-R d5-45 4", "BodyID":5, "Parents":[{"Star":0}], "StarSystem":"Eodgorph NX-R d5-45", "SystemAddress":1555575295411, "DistanceFromArrivalLS":1887.3, "TerraformState":"Terraformable", "PlanetClass":"High metal content body", "MassEM":0.627139, "WasDiscovered":true, "WasMapped":true }""";
 
-        db.ExecuteWriteTransactionAsync((conn, tx) =>
+        await db.ExecuteWriteTransactionAsync((conn, tx) =>
         {
             processor.ProcessLine(conn, tx, jump1, false, settings);
             processor.ProcessLine(conn, tx, scan1, false, settings);
             processor.ProcessLine(conn, tx, dss1, false, settings);
             processor.ProcessLine(conn, tx, scanRevisit, false, settings);
-        }).GetAwaiter().GetResult();
+        });
 
         var detail = db.GetSystemDetail(1555575295411);
         Assert.NotNull(detail);
@@ -65,7 +65,7 @@ public sealed class CartographyEngineTests : IDisposable
         Assert.True(originalValue > 1_000_000);
 
         // Now simulate EDSM reporting ANOTHER commander discovered it first -> must override!
-        db.ApplyEdsmBodyDiscoveriesAsync(1555575295411, "404NyanFound", [(5, "CMDR OtherExplorer")]).GetAwaiter().GetResult();
+        await db.ApplyEdsmBodyDiscoveriesAsync(1555575295411, "404NyanFound", [(5, "CMDR OtherExplorer")]);
 
         var afterEdsm = db.GetSystemDetail(1555575295411)!;
         var updatedBody = afterEdsm.Bodies.Single(b => b.BodyId == 5);
@@ -75,7 +75,7 @@ public sealed class CartographyEngineTests : IDisposable
     }
 
     [Fact]
-    public void InGameWasDiscoveredTrueOnInitialScan_IsAlwaysRespectedEvenWithoutEdsm()
+    public async Task InGameWasDiscoveredTrueOnInitialScan_IsAlwaysRespectedEvenWithoutEdsm()
     {
         using var db = new CartographyDatabase(_tempDbPath);
         var processor = new JournalEventProcessor();
@@ -83,10 +83,10 @@ public sealed class CartographyEngineTests : IDisposable
 
         const string scanKnown = """{ "timestamp":"2026-12-24T18:02:19Z", "event":"Scan", "ScanType":"AutoScan", "BodyName":"Eodgorph CR-G c13-5", "BodyID":0, "StarSystem":"Eodgorph CR-G c13-5", "SystemAddress":1449317505906, "DistanceFromArrivalLS":0.0, "StarType":"K", "StellarMass":0.52, "WasDiscovered":true, "WasMapped":false }""";
 
-        db.ExecuteWriteTransactionAsync((conn, tx) =>
+        await db.ExecuteWriteTransactionAsync((conn, tx) =>
         {
             processor.ProcessLine(conn, tx, scanKnown, false, settings);
-        }).GetAwaiter().GetResult();
+        });
 
         var body = db.GetSystemDetail(1449317505906)!.Bodies.Single(b => b.BodyId == 0);
         Assert.False(body.FirstDiscoveredByCmdr);
@@ -94,7 +94,7 @@ public sealed class CartographyEngineTests : IDisposable
     }
 
     [Fact]
-    public void NestedBarycentersAndNotableStellarPhenomena_AreStoredCleanly()
+    public async Task NestedBarycentersAndNotableStellarPhenomena_AreStoredCleanly()
     {
         using var db = new CartographyDatabase(_tempDbPath);
         var processor = new JournalEventProcessor();
@@ -104,12 +104,12 @@ public sealed class CartographyEngineTests : IDisposable
         const string star = """{ "timestamp":"2026-10-04T22:15:27Z", "event":"Scan", "ScanType":"AutoScan", "BodyName":"LHS 6408 A", "BodyID":3, "Parents":[{"Null":2},{"Null":1},{"Null":0}], "StarSystem":"LHS 6408", "SystemAddress":5068195636641, "DistanceFromArrivalLS":0.0, "StarType":"M", "Subclass":3, "StellarMass":0.41, "WasDiscovered":true }""";
         const string nsp = """{ "timestamp":"2026-10-04T22:16:00Z", "event":"FSSSignalDiscovered", "SystemAddress":5068195636641, "SignalName":"$Fixed_Event_Life_Cloud;", "SignalName_Localised":"Notable stellar phenomena" }""";
 
-        db.ExecuteWriteTransactionAsync((conn, tx) =>
+        await db.ExecuteWriteTransactionAsync((conn, tx) =>
         {
             processor.ProcessLine(conn, tx, bary, false, settings);
             processor.ProcessLine(conn, tx, star, false, settings);
             processor.ProcessLine(conn, tx, nsp, false, settings);
-        }).GetAwaiter().GetResult();
+        });
 
         var detail = db.GetSystemDetail(5068195636641)!;
         Assert.True(detail.System.HasNotablePhenomena);
@@ -130,7 +130,7 @@ public sealed class CartographyEngineTests : IDisposable
     }
 
     [Fact]
-    public void SystemQuickInfoAndIncompleteQueries_WorkAgainstRealSchema()
+    public async Task SystemQuickInfoAndIncompleteQueries_WorkAgainstRealSchema()
     {
         using var db = new CartographyDatabase(_tempDbPath);
         var processor = new JournalEventProcessor();
@@ -140,12 +140,12 @@ public sealed class CartographyEngineTests : IDisposable
         const string honk = """{ "timestamp":"2026-10-04T22:15:10Z", "event":"FSSDiscoveryScan", "SystemName":"Preae Ain CH-U c19-17", "SystemAddress":9988776655, "BodyCount":5, "NonBodyCount":0 }""";
         const string star = """{ "timestamp":"2026-10-04T22:15:11Z", "event":"Scan", "ScanType":"AutoScan", "BodyName":"Preae Ain CH-U c19-17 A", "BodyID":0, "StarSystem":"Preae Ain CH-U c19-17", "SystemAddress":9988776655, "DistanceFromArrivalLS":0.0, "StarType":"K", "Subclass":5, "StellarMass":0.57, "WasDiscovered":false }""";
 
-        db.ExecuteWriteTransactionAsync((conn, tx) =>
+        await db.ExecuteWriteTransactionAsync((conn, tx) =>
         {
             processor.ProcessLine(conn, tx, jump, false, settings);
             processor.ProcessLine(conn, tx, honk, false, settings);
             processor.ProcessLine(conn, tx, star, false, settings);
-        }).GetAwaiter().GetResult();
+        });
 
         var quick = db.GetSystemQuickInfo(9988776655);
         Assert.NotNull(quick);
@@ -161,11 +161,11 @@ public sealed class CartographyEngineTests : IDisposable
         const string planet = """{ "timestamp":"2026-10-04T22:15:20Z", "event":"Scan", "ScanType":"Detailed", "BodyName":"Preae Ain CH-U c19-17 A 1", "BodyID":1, "StarSystem":"Preae Ain CH-U c19-17", "SystemAddress":9988776655, "DistanceFromArrivalLS":120.0, "PlanetClass":"High metal content body", "TerraformState":"Terraformable", "MassEM":0.4, "WasDiscovered":false, "WasMapped":false }""";
         const string allFound = """{ "timestamp":"2026-10-04T22:15:21Z", "event":"FSSAllBodiesFound", "SystemName":"Preae Ain CH-U c19-17", "SystemAddress":9988776655, "Count":2 }""";
         ProcessedEventOutcome? allFoundOutcome = null;
-        db.ExecuteWriteTransactionAsync((conn, tx) =>
+        await db.ExecuteWriteTransactionAsync((conn, tx) =>
         {
             processor.ProcessLine(conn, tx, planet, true, settings);
             allFoundOutcome = processor.ProcessLine(conn, tx, allFound, true, settings);
-        }).GetAwaiter().GetResult();
+        });
 
         Assert.NotNull(allFoundOutcome);
         Assert.Contains(allFoundOutcome!.LiveEvents, e => e.Type == "FSSAllBodiesFound");
@@ -176,7 +176,7 @@ public sealed class CartographyEngineTests : IDisposable
     }
 
     [Fact]
-    public void FssBodySignalsBeforeScan_StillPreservesFirstDiscoveryFlagAndPopup()
+    public async Task FssBodySignalsBeforeScan_StillPreservesFirstDiscoveryFlagAndPopup()
     {
         using var db = new CartographyDatabase(_tempDbPath);
         var processor = new JournalEventProcessor();
@@ -186,11 +186,11 @@ public sealed class CartographyEngineTests : IDisposable
         const string scan = """{ "timestamp":"2026-10-04T22:20:01Z", "event":"Scan", "ScanType":"Detailed", "BodyName":"Preae Ain CH-U c19-17 A 4", "BodyID":10, "StarSystem":"Preae Ain CH-U c19-17", "SystemAddress":9988776655, "DistanceFromArrivalLS":173.0, "PlanetClass":"High metal content body", "TerraformState":"Terraformable", "MassEM":0.31, "WasDiscovered":false, "WasMapped":false }""";
 
         ProcessedEventOutcome? scanOutcome = null;
-        db.ExecuteWriteTransactionAsync((conn, tx) =>
+        await db.ExecuteWriteTransactionAsync((conn, tx) =>
         {
             processor.ProcessLine(conn, tx, fssSignals, true, settings);
             scanOutcome = processor.ProcessLine(conn, tx, scan, true, settings);
-        }).GetAwaiter().GetResult();
+        });
 
         var body = db.GetSystemDetail(9988776655)!.Bodies.Single(b => b.BodyId == 10);
         Assert.True(body.FirstDiscoveredByCmdr);
@@ -200,7 +200,7 @@ public sealed class CartographyEngineTests : IDisposable
     }
 
     [Fact]
-    public void StartJumpAfterRestart_ComputesRemainingJumpsFromHydratedNavRoute()
+    public async Task StartJumpAfterRestart_ComputesRemainingJumpsFromHydratedNavRoute()
     {
         using var db = new CartographyDatabase(_tempDbPath);
         var processor = new JournalEventProcessor();
@@ -220,26 +220,26 @@ public sealed class CartographyEngineTests : IDisposable
 
         const string startJump = """{ "timestamp":"2026-10-04T22:25:00Z", "event":"StartJump", "JumpType":"Hyperspace", "StarSystem":"Sys B", "SystemAddress":200, "StarClass":"G" }""";
         ProcessedEventOutcome? jumpOutcome = null;
-        db.ExecuteWriteTransactionAsync((conn, tx) =>
+        await db.ExecuteWriteTransactionAsync((conn, tx) =>
         {
             jumpOutcome = processor.ProcessLine(conn, tx, startJump, true, settings);
-        }).GetAwaiter().GetResult();
+        });
 
         Assert.Equal(3, processor.RemainingJumpsInRoute);
         Assert.Contains(jumpOutcome!.LiveEvents, e => e.Type == "StartJump");
 
         const string arrived = """{ "timestamp":"2026-10-04T22:25:30Z", "event":"FSDJump", "StarSystem":"Sys B", "SystemAddress":200, "StarPos":[10,20,30] }""";
-        db.ExecuteWriteTransactionAsync((conn, tx) =>
+        await db.ExecuteWriteTransactionAsync((conn, tx) =>
         {
             processor.ProcessLine(conn, tx, arrived, true, settings);
-        }).GetAwaiter().GetResult();
+        });
 
         Assert.Equal(2, processor.RemainingJumpsInRoute);
         Assert.Equal("Sys C", processor.NextJumpSystemName);
     }
 
     [Fact]
-    public void FindSystemAddressByName_PrefersExactThenSuffixThenRecentPartial()
+    public async Task FindSystemAddressByName_PrefersExactThenSuffixThenRecentPartial()
     {
         using var db = new CartographyDatabase(_tempDbPath);
         var processor = new JournalEventProcessor();
@@ -249,12 +249,12 @@ public sealed class CartographyEngineTests : IDisposable
         const string j2 = """{ "timestamp":"2026-10-04T21:00:00Z", "event":"FSDJump", "StarSystem":"Blo Aerb AA-A e1", "SystemAddress":1002, "StarPos":[-5041,1285,11884] }""";
         const string j3 = """{ "timestamp":"2026-10-04T22:00:00Z", "event":"FSDJump", "StarSystem":"Blo Aerb FL-P b5-3", "SystemAddress":1003, "StarPos":[-5030,1270,11870] }""";
 
-        db.ExecuteWriteTransactionAsync((conn, tx) =>
+        await db.ExecuteWriteTransactionAsync((conn, tx) =>
         {
             processor.ProcessLine(conn, tx, j1, false, settings);
             processor.ProcessLine(conn, tx, j2, false, settings);
             processor.ProcessLine(conn, tx, j3, false, settings);
-        }).GetAwaiter().GetResult();
+        });
 
         Assert.Equal(1002L, db.FindSystemAddressByName("e1"));
         Assert.Equal(1001L, db.FindSystemAddressByName("c19-17"));
@@ -262,7 +262,7 @@ public sealed class CartographyEngineTests : IDisposable
     }
 
     [Fact]
-    public void SurfaceAndExpeditionEvents_EmitLiveBannersAndOrreryLock()
+    public async Task SurfaceAndExpeditionEvents_EmitLiveBannersAndOrreryLock()
     {
         using var db = new CartographyDatabase(_tempDbPath);
         var processor = new JournalEventProcessor();
@@ -277,14 +277,14 @@ public sealed class CartographyEngineTests : IDisposable
         ProcessedEventOutcome? tdOut = null;
         ProcessedEventOutcome? jcOut = null;
         ProcessedEventOutcome? sellOut = null;
-        db.ExecuteWriteTransactionAsync((conn, tx) =>
+        await db.ExecuteWriteTransactionAsync((conn, tx) =>
         {
             processor.ProcessLine(conn, tx, jump, false, settings);
             processor.ProcessLine(conn, tx, scan, false, settings);
             tdOut = processor.ProcessLine(conn, tx, touchdown, true, settings);
             jcOut = processor.ProcessLine(conn, tx, jetcone, true, settings);
             sellOut = processor.ProcessLine(conn, tx, sell, true, settings);
-        }).GetAwaiter().GetResult();
+        });
 
         Assert.Contains(tdOut!.LiveEvents, e => e.Type == "Touchdown" && e.Title!.Contains("TOUCHDOWN"));
         Assert.Contains(tdOut.Commands, c => c.Action == "OpenSystemMap" && c.BodyId == 6);
@@ -293,7 +293,7 @@ public sealed class CartographyEngineTests : IDisposable
     }
 
     [Fact]
-    public void StationsCarriersAndPlanetaryPorts_PersistAndExposeInSystemDetail()
+    public async Task StationsCarriersAndPlanetaryPorts_PersistAndExposeInSystemDetail()
     {
         using var db = new CartographyDatabase(_tempDbPath);
         var processor = new JournalEventProcessor();
@@ -305,13 +305,13 @@ public sealed class CartographyEngineTests : IDisposable
         const string port = """{ "timestamp":"2026-10-04T20:07:00Z", "event":"ApproachSettlement", "SystemAddress":10477373803, "Name":"Galileo Crater Base", "BodyID":4, "BodyName":"Sol 3 a", "Latitude":18.4, "Longitude":-42.7, "MarketID":128000009 }""";
 
         ProcessedEventOutcome? dockOut = null;
-        db.ExecuteWriteTransactionAsync((conn, tx) =>
+        await db.ExecuteWriteTransactionAsync((conn, tx) =>
         {
             processor.ProcessLine(conn, tx, jump, false, settings);
             dockOut = processor.ProcessLine(conn, tx, docked, true, settings);
             processor.ProcessLine(conn, tx, carrier, true, settings);
             processor.ProcessLine(conn, tx, port, true, settings);
-        }).GetAwaiter().GetResult();
+        });
 
         Assert.Contains(dockOut!.LiveEvents, e => e.Type == "Docked" && e.Title!.Contains("ABRAHAM LINCOLN"));
         var det = db.GetSystemDetail(10477373803)!;

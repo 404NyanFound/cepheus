@@ -5,6 +5,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>EdGps.Desktop</RootNamespace>
     <AssemblyName>Cepheus</AssemblyName>
     <Authors>404NyanFound</Authors>

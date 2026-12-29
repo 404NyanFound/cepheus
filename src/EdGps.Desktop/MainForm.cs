@@ -6,7 +6,7 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace EdGps.Desktop;
 
-public sealed class MainForm : Form
+public sealed partial class MainForm : Form
 {
     private readonly WebView2 _webView = new();
     private TerminalServerHost? _serverHost;
@@ -14,8 +14,8 @@ public sealed class MainForm : Form
     private FormBorderStyle _prevBorderStyle = FormBorderStyle.Sizable;
     private FormWindowState _prevWindowState = FormWindowState.Normal;
 
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+    [LibraryImport("dwmapi.dll")]
+    private static partial int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
     public MainForm()
     {
