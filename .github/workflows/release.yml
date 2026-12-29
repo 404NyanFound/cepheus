@@ -1,0 +1,144 @@
+name: Build & Release C.E.P.H.E.U.S.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version_label:
+        description: 'Version label for the zip filename (e.g. v2.0.0 or preview)'
+        required: false
+        default: 'preview'
+      publish_release:
+        description: 'Also publish a GitHub Release (requires a version tag like v2.0.0)'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  package-windows-x64:
+    name: Package Self-Contained Windows x64 Release
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: ver
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $v = $env:GITHUB_REF_NAME
+            $isTag = 'true'
+          } else {
+            $v = if ('${{ inputs.version_label }}'.Trim()) { '${{ inputs.version_label }}'.Trim() } else { 'preview' }
+            $isTag = 'false'
+          }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "is_tag=$isTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Packaging C.E.P.H.E.U.S. version: $v (is_tag=$isTag)"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'src/edgps-ui/package-lock.json'
+
+      - name: Setup .NET 11 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Install frontend dependencies & build production UI
+        run: |
+          npm --prefix src/edgps-ui ci
+          npm --prefix src/edgps-ui run build
+
+      - name: Sync production UI into EdGps.Server/wwwroot
+        run: |
+          if (Test-Path src/EdGps.Server/wwwroot) { Remove-Item -Recurse -Force src/EdGps.Server/wwwroot }
+          Copy-Item -Recurse -Force src/edgps-ui/dist src/EdGps.Server/wwwroot
+
+      - name: Publish self-contained Windows x64 desktop bundle
+        env:
+          DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+        run: |
+          $stage = "release-stage/Cepheus"
+          if (Test-Path release-stage) { Remove-Item -Recurse -Force release-stage }
+          dotnet publish src/EdGps.Desktop/EdGps.Desktop.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -o $stage
+
+          # Include top-level documentation for end users
+          Copy-Item README.md $stage/README.md
+          Copy-Item SETUP.md $stage/SETUP.md
+
+          # Sanity check: ensure no user databases or third-party ship mesh binaries exist in package
+          $forbidden = Get-ChildItem -Path $stage -Recurse -Include *.db,*.sqlite,*.stl,*.glb,*.obj
+          if ($forbidden) {
+            Write-Error "Forbidden files detected in release stage: $($forbidden.FullName -join ', ')"
+            exit 1
+          }
+
+      - name: Create ZIP archive & SHA-256 checksum
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          $zipPath = "dist-release/Cepheus-win-x64-$v.zip"
+          Compress-Archive -Path "release-stage/Cepheus/*" -DestinationPath $zipPath -CompressionLevel Optimal
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  Cepheus-win-x64-$v.zip" | Out-File -FilePath "dist-release/SHA256SUMS.txt" -Encoding ascii
+          Get-ChildItem dist-release | Format-Table Name, Length
+
+      - name: Upload Windows x64 release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cepheus-win-x64-${{ steps.ver.outputs.version }}
+          path: dist-release/*
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: steps.ver.outputs.is_tag == 'true' || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $zipPath = "dist-release/Cepheus-win-x64-$v.zip"
+          $notes = @"
+          ## C.E.P.H.E.U.S. $v — Windows x64 Self-Contained Release
+
+          ### Quick Start (No .NET or Node.js Required)
+          1. Download **``Cepheus-win-x64-$v.zip``** below and extract it anywhere on your PC.
+          2. Double-click **``Cepheus.exe``** (Windows 10/11 with Edge WebView2 Runtime).
+          3. Your *Elite Dangerous* journals are auto-detected at ``%USERPROFILE%\Saved Games\Frontier Developments\Elite Dangerous`` (editable in Settings).
+          4. Want custom 3D ship hull models (`.stl`/`.glb`) or OBS Stream View setup? See **``SETUP.md``** inside the ZIP!
+
+          > Local SQLite archive & compact thumbnails are stored cleanly under ``%LocalAppData%\EdGPS\``; exported lossless PNG plates save to ``%USERPROFILE%\Pictures\CEPHEUS\``.
+          "@
+
+          $exists = $false
+          try {
+            gh release view $v *> $null
+            if ($LASTEXITCODE -eq 0) { $exists = $true }
+          } catch {}
+
+          if ($exists) {
+            gh release upload $v $zipPath "dist-release/SHA256SUMS.txt" --clobber
+          } else {
+            gh release create $v $zipPath "dist-release/SHA256SUMS.txt" `
+              --title "C.E.P.H.E.U.S. $v" `
+              --notes $notes `
+              --generate-notes
+          }

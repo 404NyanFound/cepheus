@@ -1,10 +1,22 @@
 # C.E.P.H.E.U.S. — Installation, Building & Ship Models Guide
 
-This guide covers building **C.E.P.H.E.U.S.** from source on Windows, launching the desktop terminal and OBS Stream View, adding custom 3D ship models, and configuring optional integrations.
+This guide covers downloading a pre-built Windows release, building **C.E.P.H.E.U.S.** from source, launching the desktop terminal and OBS Stream View, adding custom 3D ship models, and configuring optional integrations.
 
 ---
 
-## 1. Prerequisites
+## 0. Quick Start — Pre-Built Windows Release (No Build Tools Needed)
+
+If you just want to run **C.E.P.H.E.U.S.** without installing `.NET` or `Node.js`:
+
+1. Visit **[GitHub Releases](https://github.com/404NyanFound/cepheus/releases)** and download the latest `Cepheus-win-x64-*.zip` (self-contained `.NET 11` runtime included).
+2. Extract the ZIP to a folder of your choice (e.g. `C:\Tools\Cepheus\`).
+3. Double-click **`Cepheus.exe`** (requires Windows 10/11 with Microsoft Edge WebView2 Runtime, pre-installed on Windows 11).
+4. Your *Elite Dangerous* journals are auto-detected at `%USERPROFILE%\Saved Games\Frontier Developments\Elite Dangerous` (or set a custom path in Settings).
+5. To add custom 3D ship hull models (`.stl`/`.glb`) to a pre-built release, drop them into `wwwroot\models\ships\` beside `Cepheus.exe` and update `manifest.json` (see Section 4 below).
+
+---
+
+## 1. Prerequisites (Building From Source)
 
 * **Windows 10 / 11 (x64)** with Microsoft Edge **WebView2 Runtime** (pre-installed on Windows 11).
 * **[.NET 11 SDK](https://dotnet.microsoft.com/download)** (or matching preview/release SDK targeted by `EdGps.sln`).

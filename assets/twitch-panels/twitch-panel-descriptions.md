@@ -19,7 +19,7 @@ Everything you see on the terminal is rendered **live from real Journal, Spansh 
 * **Planetary Genesis & Future Epoch Simulator:** Live thermodynamic snow lines, Hill-sphere nurseries, Holman–Wiegert binary cavities, Crida–Charnoz Roche-edge moonlets, and a non-destructive cosmic time-scrubber (`+10 MY` to `+5 GY`).
 * **Multi-Inset Telemetry Plates:** Auto-captured JWST-style scientific blueprints with live telephoto zoom insets and Discord archive uplink.
 
-*Note: Surface terrain is procedurally synthesized from scan data and E:D does not export planetary prime meridian epoch (W₀), so surface features may differ from in-game. Custom-built for this expedition — not currently available for public download.*
+*Note: Surface terrain is procedurally synthesized from scan data and E:D does not export planetary prime meridian epoch (W₀), so surface features may differ from in-game. Open-source on GitHub (build from source or download a pre-built Windows release): **https://github.com/404NyanFound/cepheus***
 ```
 
 ---

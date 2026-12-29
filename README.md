@@ -10,6 +10,11 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/404NyanFound/cepheus/actions/workflows/ci.yml"><img src="https://github.com/404NyanFound/cepheus/actions/workflows/ci.yml/badge.svg" alt="CI Build" /></a>
+  <a href="https://github.com/404NyanFound/cepheus/releases"><img src="https://img.shields.io/github/v/release/404NyanFound/cepheus?label=download&color=34d399" alt="Latest Release" /></a>
+</p>
+
+<p align="center">
   <strong>Project Lead &amp; Calibration:</strong> CMDR <code>404NyanFound</code> &nbsp;·&nbsp;
   <strong>Stack:</strong> <code>.NET 11</code> · <code>SQLite (WAL)</code> · <code>ASP.NET Core + SignalR</code> · <code>WinForms WebView2</code> · <code>React + TypeScript + Three.js + GLSL</code>
 </p>
@@ -18,7 +23,8 @@
 
 **C.E.P.H.E.U.S.** is a live, broadcast-ready **3D Galactic Cartography & Real-Time Astrophysics Terminal** built for *Elite Dangerous: Odyssey*. Everything displayed on screen is rendered live from real commander `Journal.*.log` files, `Status.json` / `Cargo.json` / `NavRoute.json`, **Spansh** full-ephemeris telemetry, **EDDN**, and **EDSM** — *not* game capture.
 
-> Looking to build, run, or add custom 3D ship hull models? See **[SETUP.md](SETUP.md)**.
+> **Want to run without building?** Grab the self-contained Windows ZIP from **[GitHub Releases](https://github.com/404NyanFound/cepheus/releases)** (unzip & launch `Cepheus.exe` — no `.NET` or `Node.js` required!).  
+> Building from source or adding custom 3D ship hull models? See **[SETUP.md](SETUP.md)**.
 
 ---
 

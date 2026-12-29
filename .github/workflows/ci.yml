@@ -1,0 +1,51 @@
+name: CI Build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build UI & .NET 11 Solution (Windows x64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'src/edgps-ui/package-lock.json'
+
+      - name: Setup .NET 11 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Install frontend dependencies & build UI
+        run: |
+          npm --prefix src/edgps-ui ci
+          npm --prefix src/edgps-ui run build
+
+      - name: Sync UI bundle into EdGps.Server/wwwroot
+        run: |
+          if (Test-Path src/EdGps.Server/wwwroot) { Remove-Item -Recurse -Force src/EdGps.Server/wwwroot }
+          Copy-Item -Recurse -Force src/edgps-ui/dist src/EdGps.Server/wwwroot
+
+      - name: Build .NET 11 Release solution
+        env:
+          DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+        run: |
+          dotnet build EdGps.sln -c Release --nologo
