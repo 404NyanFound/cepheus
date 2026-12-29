@@ -21,6 +21,21 @@ import {
 } from '../types';
 import { SystemOrrery3D, type ManualExportPlateTrigger } from './SystemOrrery3D';
 import { SystemScaleLineup } from './SystemScaleLineup';
+import { GenesisForecastPanel } from './GenesisForecastPanel';
+import { SystemSurveySidebarPanel } from './SystemSurveySidebarPanel';
+import { SystemAstroSidebarPanel } from './SystemAstroSidebarPanel';
+import { computeGenesisForecast } from '../utils/genesisForecastEngine';
+import {
+  projectSystemToFutureEpoch,
+  type FutureBodyMeta
+} from '../utils/genesisFutureEpoch';
+import {
+  detectAstrophysicalInteractions,
+  type AstrophysicalInteraction
+} from '../utils/astrophysicsInteractions';
+import { planOptimalDssRoute } from '../utils/dssRoutePlanner';
+import { classifyNotableBody } from '../utils/nasaPlateRenderer';
+import type { EclipsePrediction } from '../utils/cobraAstrodynamics';
 import { computeSystemDataShare, getBodyProvenance } from '../utils/dataProvenance';
 import { computeStellarForgeThermalBudget, decodeSystemAddressId64 } from '../utils/cobraAstrodynamics';
 import {
@@ -314,6 +329,177 @@ export const SystemMapView: React.FC<SystemMapViewProps> = ({
   const [showBelts, setShowBelts] = useState(false);
   const [schematicMode, setSchematicMode] = useState<'hierarchy' | 'scale_1to1'>('hierarchy');
   const [showSmartBuiltPanel, setShowSmartBuiltPanel] = useState(false);
+  const [rightSidebarTab, setRightSidebarTab] = useState<'dossier' | 'survey' | 'astro' | 'genesis'>('dossier');
+  const [showGenesisForecast, setShowGenesisForecast] = useState(false);
+  const [futureEpochMY, setFutureEpochMY] = useState<number>(0);
+  const [showAstroLocal, setShowAstroLocal] = useState(defaultShowAstrophysicalInteractions);
+  useEffect(() => {
+    setShowAstroLocal(defaultShowAstrophysicalInteractions);
+  }, [defaultShowAstrophysicalInteractions]);
+
+  const [genesisFocusTrigger, setGenesisFocusTrigger] = useState<{
+    bodyId: number;
+    oneToOne: boolean;
+    seq: number;
+  } | null>(null);
+  const genesisFocusSeqRef = useRef(0);
+
+  const [phenomenonActionTrigger, setPhenomenonActionTrigger] = useState<{
+    kind: 'zoom' | 'plate';
+    phenomenon: AstrophysicalInteraction;
+    seq: number;
+  } | null>(null);
+  const phenActionSeqRef = useRef(0);
+
+  const [eclipsePreviewTrigger, setEclipsePreviewTrigger] = useState<{
+    eclipse: EclipsePrediction;
+    seq: number;
+  } | null>(null);
+  const eclipsePreviewSeqRef = useRef(0);
+
+  const [genesisPlateTriggerSeq, setGenesisPlateTriggerSeq] = useState(0);
+
+  // Sync Twitch / remote OrreryControl commands for !genesis [on|off|now|10m..5g]
+  const lastGenesisCtrlSeqRef = useRef(0);
+  useEffect(() => {
+    if (!orreryControlTrigger || orreryControlTrigger.seq === lastGenesisCtrlSeqRef.current) return;
+    const cmd = orreryControlTrigger.command;
+    if (!cmd.startsWith('genesis')) return;
+    lastGenesisCtrlSeqRef.current = orreryControlTrigger.seq;
+    if (cmd === 'genesis') {
+      setShowGenesisForecast((prev) => {
+        const next = !prev;
+        if (!next) setFutureEpochMY(0);
+        if (!streamMode) setRightSidebarTab(next ? 'genesis' : 'dossier');
+        return next;
+      });
+    } else if (cmd === 'genesis:on') {
+      setShowGenesisForecast(true);
+      if (!streamMode) setRightSidebarTab('genesis');
+    } else if (cmd === 'genesis:off') {
+      setShowGenesisForecast(false);
+      setFutureEpochMY(0);
+      if (!streamMode) setRightSidebarTab('dossier');
+    } else if (cmd.startsWith('genesis:epoch:')) {
+      const val = Number(cmd.slice('genesis:epoch:'.length));
+      if (Number.isFinite(val)) {
+        const clamped = Math.max(0, Math.min(10000, val));
+        setShowGenesisForecast(true);
+        setFutureEpochMY(clamped);
+        if (!streamMode) setRightSidebarTab('genesis');
+      }
+    }
+  }, [orreryControlTrigger?.seq, orreryControlTrigger?.command, streamMode]);
+
+  // Reset Future Epoch cleanly when a Twitch takeover expires
+  const prevTakeoverForGenesisRef = useRef(takeoverActive);
+  useEffect(() => {
+    if (prevTakeoverForGenesisRef.current && !takeoverActive) {
+      setFutureEpochMY(0);
+    }
+    prevTakeoverForGenesisRef.current = takeoverActive;
+  }, [takeoverActive]);
+
+  const astroInteractions = useMemo(
+    () => detectAstrophysicalInteractions(detail.bodies),
+    [detail.bodies]
+  );
+
+  const unmappedDssBadgeCount = useMemo(() => {
+    const plan = planOptimalDssRoute(detail.bodies, null, loadout, {
+      maxNonScoHaulLs,
+      minCreditsPerMinute: minDssCreditsPerMinute
+    });
+    return plan.recommended.length;
+  }, [detail.bodies, loadout, maxNonScoHaulLs, minDssCreditsPerMinute]);
+
+  const pendingRingSurveyCount = useMemo(() => {
+    return detail.bodies.filter((b) => {
+      if (b.category !== 'Planet') return false;
+      const tr = (b.rings ?? []).filter((r) => !/\bbelt\b/i.test(r.name));
+      if (tr.length === 0 || tr.every((r) => !!r.isMapped)) return false;
+      return classifyNotableBody(b, detail.bodies).isNotable;
+    }).length;
+  }, [detail.bodies]);
+
+  const genesisForecast = useMemo(
+    () =>
+      computeGenesisForecast({
+        systemName: detail.system.displayName || detail.system.name || 'UNKNOWN',
+        bodies: detail.bodies,
+        bodyCount: detail.system.bodyCount,
+        scannedBodyCount: detail.system.scannedBodyCount,
+        isHonked: detail.system.isHonked || detail.system.bodyCount > 0 || detail.system.allBodiesFound,
+        allBodiesFound: detail.system.allBodiesFound,
+        dataSource
+      }),
+    [
+      detail.system.displayName,
+      detail.system.name,
+      detail.bodies,
+      detail.system.bodyCount,
+      detail.system.scannedBodyCount,
+      detail.system.isHonked,
+      detail.system.allBodiesFound,
+      dataSource
+    ]
+  );
+
+  // Live SYSTEM Auto-Director: when FSS completes (allBodiesFound flips false -> true on the live SYSTEM tab),
+  // automatically focus the SURVEY sidebar tab if high-value DSS stops, priority rings, or Genesis boosters remain!
+  const [surveyAutoDirected, setSurveyAutoDirected] = useState(false);
+  const prevFssStateRef = useRef<{ systemAddress: number; allBodiesFound: boolean }>({
+    systemAddress: detail.system.systemAddress,
+    allBodiesFound: detail.system.allBodiesFound
+  });
+
+  useEffect(() => {
+    const prev = prevFssStateRef.current;
+    const currAddr = detail.system.systemAddress;
+    const currDone = detail.system.allBodiesFound;
+    prevFssStateRef.current = { systemAddress: currAddr, allBodiesFound: currDone };
+
+    if (prev.systemAddress !== currAddr) {
+      setSurveyAutoDirected(false);
+      setFutureEpochMY(0);
+      return;
+    }
+
+    const isLiveSystemPage = liveStatus !== null && !streamMode;
+    const hasActionableBoosters = genesisForecast.confidenceBoosters.some((b) => b.bodyId !== null);
+    const hasActionableSurvey =
+      unmappedDssBadgeCount > 0 || pendingRingSurveyCount > 0 || hasActionableBoosters;
+
+    if (isLiveSystemPage && !prev.allBodiesFound && currDone && hasActionableSurvey) {
+      setRightSidebarTab('survey');
+      setSurveyAutoDirected(true);
+    }
+  }, [
+    detail.system.systemAddress,
+    detail.system.allBodiesFound,
+    liveStatus,
+    streamMode,
+    unmappedDssBadgeCount,
+    pendingRingSurveyCount,
+    genesisForecast.confidenceBoosters
+  ]);
+
+  const surveyPriorityCount =
+    unmappedDssBadgeCount +
+    pendingRingSurveyCount +
+    genesisForecast.confidenceBoosters.filter((b) => b.bodyId !== null).length;
+
+  const futureProjection = useMemo(
+    () => projectSystemToFutureEpoch(detail.bodies, genesisForecast, showGenesisForecast ? futureEpochMY : 0),
+    [detail.bodies, genesisForecast, showGenesisForecast, futureEpochMY]
+  );
+
+  const handleToggleGenesisFromOrrery = (enabled: boolean) => {
+    setShowGenesisForecast(enabled);
+    setSurveyAutoDirected(false);
+    if (!enabled) setFutureEpochMY(0);
+    setRightSidebarTab(enabled ? 'genesis' : 'dossier');
+  };
 
   useEffect(() => {
     if (!schematicModeReq) return;
@@ -332,9 +518,11 @@ export const SystemMapView: React.FC<SystemMapViewProps> = ({
 
   const tree = useMemo(() => buildHierarchy(visibleBodies), [visibleBodies]);
 
+  const activeBodiesForOrrery = futureProjection.isFuture ? futureProjection.projectedBodies : detail.bodies;
+
   const lastResolvedBodyRef = useRef<{ systemAddress: number; body: BodyRecord } | null>(null);
   const selectedBody = useMemo(() => {
-    const exact = detail.bodies.find(b => b.bodyId === selectedBodyId);
+    const exact = activeBodiesForOrrery.find(b => b.bodyId === selectedBodyId);
     if (exact) {
       lastResolvedBodyRef.current = { systemAddress: detail.system.systemAddress, body: exact };
       return exact;
@@ -346,11 +534,11 @@ export const SystemMapView: React.FC<SystemMapViewProps> = ({
       lastResolvedBodyRef.current &&
       lastResolvedBodyRef.current.systemAddress === detail.system.systemAddress
     ) {
-      const stillInSystem = detail.bodies.find(b => b.bodyId === lastResolvedBodyRef.current!.body.bodyId);
+      const stillInSystem = activeBodiesForOrrery.find(b => b.bodyId === lastResolvedBodyRef.current!.body.bodyId);
       if (stillInSystem) return stillInSystem;
     }
     return visibleBodies.find(b => b.category !== 'Barycenter') ?? visibleBodies[0] ?? null;
-  }, [detail.bodies, detail.system.systemAddress, visibleBodies, selectedBodyId]);
+  }, [activeBodiesForOrrery, detail.system.systemAddress, visibleBodies, selectedBodyId]);
 
   const sys = detail.system;
   const guiFocus = liveStatus?.guiFocus ?? 0;
@@ -780,7 +968,7 @@ export const SystemMapView: React.FC<SystemMapViewProps> = ({
               systemCoords={{ x: sys.x, y: sys.y, z: sys.z }}
               commanderName={commanderName}
               dataSource={dataSource}
-              bodies={detail.bodies}
+              bodies={activeBodiesForOrrery}
               stations={detail.stations ?? []}
               selectedBodyId={selectedBodyId !== null ? selectedBodyId : (selectedBody?.bodyId ?? null)}
               scanPct={pct}
@@ -795,8 +983,22 @@ export const SystemMapView: React.FC<SystemMapViewProps> = ({
               loadout={loadout}
               shipName={shipName}
               defaultShowDssRoute={defaultShowDssRoute}
-              defaultShowAstrophysicalInteractions={defaultShowAstrophysicalInteractions}
-              onToggleAstrophysicalInteractions={onToggleAstrophysicalInteractions}
+              defaultShowAstrophysicalInteractions={showAstroLocal}
+              onToggleAstrophysicalInteractions={(enabled) => {
+                setShowAstroLocal(enabled);
+                onToggleAstrophysicalInteractions?.(enabled);
+              }}
+              showGenesisForecast={showGenesisForecast}
+              onToggleGenesisForecast={handleToggleGenesisFromOrrery}
+              genesisFocusTrigger={genesisFocusTrigger}
+              phenomenonActionTrigger={phenomenonActionTrigger}
+              eclipsePreviewTrigger={eclipsePreviewTrigger}
+              dockHudToSidebar={!streamMode}
+              futureEpochMY={futureProjection.isFuture ? futureProjection.epochDeltaMY : 0}
+              onResetFutureEpoch={() => setFutureEpochMY(0)}
+              baselineGenesisForecast={genesisForecast}
+              futureProjection={futureProjection}
+              captureGenesisPlateSeq={genesisPlateTriggerSeq}
               maxNonScoHaulLs={maxNonScoHaulLs}
               minDssCreditsPerMinute={minDssCreditsPerMinute}
               simulatedTransitDistLs={simulatedTransitDistLs}
@@ -808,7 +1010,7 @@ export const SystemMapView: React.FC<SystemMapViewProps> = ({
               controlTrigger={orreryControlTrigger}
               focusBodyTrigger={focusBodyTrigger}
               takeoverActive={takeoverActive}
-              allowAutoSnapshots={allowAutoSnapshots}
+              allowAutoSnapshots={allowAutoSnapshots && !futureProjection.isFuture}
               autoSnapshotTrigger={autoSnapshotTrigger}
               exportPlateTrigger={exportPlateTrigger}
               onPlateBusyChange={onPlateBusyChange}
@@ -979,20 +1181,239 @@ export const SystemMapView: React.FC<SystemMapViewProps> = ({
           )}
         </div>
 
-        {/* Full Scientific Body Dossier Drawer */}
-        <aside className="w-full lg:w-[430px] border-t lg:border-t-0 lg:border-l overflow-y-auto t-scroll p-4 shrink-0" style={{ borderColor: 'var(--t-border)', background: 'var(--t-panel-solid)' }}>
-          {selectedBody ? (
-            <BodyScientificDossier
-              body={selectedBody}
-              allBodies={detail.bodies}
-              dataSource={dataSource}
-              bodyStations={(detail.stations ?? []).filter(st => st.bodyId === selectedBody.bodyId)}
-            />
-          ) : (
-            <div className="text-xs mono text-zinc-400 p-4 text-center">
-              Select a star, planet, moon, or barycenter to inspect complete scientific telemetry.
-            </div>
-          )}
+        {/* Right Sidebar: 4-Tab Mission Control Dock (Frees 100% of 3D Orrery Canvas) */}
+        <aside
+          className="w-full lg:w-[430px] border-t lg:border-t-0 lg:border-l flex flex-col overflow-hidden shrink-0"
+          style={{ borderColor: 'var(--t-border)', background: 'var(--t-panel-solid)' }}
+        >
+          {/* 4-Tab Sidebar Strip */}
+          <div
+            className="grid grid-cols-4 gap-1 px-2.5 pt-2.5 pb-2 border-b shrink-0 mono text-[10px] font-bold"
+            style={{ borderColor: 'var(--t-border-subtle)' }}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setSurveyAutoDirected(false);
+                setRightSidebarTab('dossier');
+              }}
+              className="px-1.5 py-1.5 rounded border transition cursor-pointer flex items-center justify-center gap-1"
+              style={{
+                borderColor: rightSidebarTab === 'dossier' ? 'var(--t-accent)' : 'rgba(255,255,255,0.10)',
+                background: rightSidebarTab === 'dossier' ? 'var(--t-accent-soft)' : 'rgba(255,255,255,0.03)',
+                color: rightSidebarTab === 'dossier' ? '#ffffff' : '#a1a1aa'
+              }}
+              title="Selected Star / Planet Scientific Dossier"
+            >
+              <span>DOSSIER</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setRightSidebarTab('survey')}
+              className="px-1.5 py-1.5 rounded border transition cursor-pointer flex items-center justify-center gap-1"
+              style={{
+                borderColor: rightSidebarTab === 'survey' ? '#38bdf8' : 'rgba(255,255,255,0.10)',
+                background: rightSidebarTab === 'survey' ? 'rgba(56,189,248,0.16)' : 'rgba(255,255,255,0.03)',
+                color: rightSidebarTab === 'survey' ? '#7dd3fc' : '#a1a1aa'
+              }}
+              title="System Scan Progress, DSS Route, Ring Priority, Genesis Boosters, Eclipses & Stations"
+            >
+              <span>SURVEY</span>
+              {surveyPriorityCount > 0 ? (
+                <span className="px-1 rounded text-[8.5px] bg-sky-500/25 text-sky-200 border border-sky-400/45">
+                  {surveyPriorityCount}
+                </span>
+              ) : (
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    sys.allBodiesFound ? 'bg-emerald-400' : 'bg-red-400 animate-pulse'
+                  }`}
+                />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSurveyAutoDirected(false);
+                setRightSidebarTab('astro');
+              }}
+              className="px-1.5 py-1.5 rounded border transition cursor-pointer flex items-center justify-center gap-1"
+              style={{
+                borderColor:
+                  rightSidebarTab === 'astro'
+                    ? '#fbbf24'
+                    : astroInteractions.length > 0
+                      ? 'rgba(251,191,36,0.38)'
+                      : 'rgba(255,255,255,0.10)',
+                background:
+                  rightSidebarTab === 'astro' ? 'rgba(251,191,36,0.16)' : 'rgba(255,255,255,0.03)',
+                color:
+                  rightSidebarTab === 'astro'
+                    ? '#fde68a'
+                    : astroInteractions.length > 0
+                      ? '#fcd34d'
+                      : '#a1a1aa'
+              }}
+              title="Astrophysical Phenomena, Telemetry Plate Triggers & Goldilocks Zone Key"
+            >
+              <span>⚡ ASTRO</span>
+              {astroInteractions.length > 0 && (
+                <span className="px-1 rounded text-[8.5px] bg-amber-500/25 text-amber-200 border border-amber-400/45">
+                  {astroInteractions.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setRightSidebarTab('genesis');
+                if (!showGenesisForecast) setShowGenesisForecast(true);
+              }}
+              className="px-1.5 py-1.5 rounded border transition cursor-pointer flex items-center justify-center gap-1"
+              style={{
+                borderColor:
+                  rightSidebarTab === 'genesis'
+                    ? '#34d399'
+                    : showGenesisForecast
+                      ? 'rgba(52,211,153,0.45)'
+                      : 'rgba(255,255,255,0.10)',
+                background:
+                  rightSidebarTab === 'genesis'
+                    ? 'rgba(16,185,129,0.18)'
+                    : 'rgba(255,255,255,0.03)',
+                color: rightSidebarTab === 'genesis' ? '#6ee7b7' : showGenesisForecast ? '#a7f3d0' : '#a1a1aa'
+              }}
+              title="Planetary Genesis & Formation Forecast (enables 3D Orrery overlay)"
+            >
+              <span>✦ GENESIS</span>
+              {genesisForecast.gapAnalysisLocked ? (
+                <span className="w-1.5 h-1.5 rounded-full bg-rose-400 shrink-0" title="Partial scan — gaps locked" />
+              ) : genesisForecast.candidates.length > 0 ? (
+                <span className="px-1 rounded text-[8.5px] bg-emerald-500/25 text-emerald-200 border border-emerald-400/40">
+                  {genesisForecast.candidates.length}
+                </span>
+              ) : null}
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto t-scroll p-4">
+            {rightSidebarTab === 'genesis' ? (
+              <GenesisForecastPanel
+                forecast={genesisForecast}
+                overlayEnabled={showGenesisForecast}
+                onToggleOverlay={(enabled) => {
+                  setShowGenesisForecast(enabled);
+                  if (!enabled) setFutureEpochMY(0);
+                }}
+                futureEpochMY={futureProjection.isFuture ? futureProjection.epochDeltaMY : 0}
+                futureProjection={futureProjection}
+                onChangeFutureEpoch={(deltaMY) => {
+                  if (deltaMY > 0 && !showGenesisForecast) setShowGenesisForecast(true);
+                  setFutureEpochMY(deltaMY);
+                }}
+                onCaptureForecastPlate={() => {
+                  if (!showGenesisForecast) setShowGenesisForecast(true);
+                  setGenesisPlateTriggerSeq((s) => s + 1);
+                }}
+                onFocusBody={(targetBodyId, switchToOneToOne) => {
+                  if (!showGenesisForecast) setShowGenesisForecast(true);
+                  genesisFocusSeqRef.current += 1;
+                  setGenesisFocusTrigger({
+                    bodyId: targetBodyId,
+                    oneToOne: Boolean(switchToOneToOne),
+                    seq: genesisFocusSeqRef.current
+                  });
+                }}
+              />
+            ) : rightSidebarTab === 'survey' ? (
+              <SystemSurveySidebarPanel
+                bodies={detail.bodies}
+                stations={detail.stations ?? []}
+                selectedBodyId={selectedBodyId !== null ? selectedBodyId : (selectedBody?.bodyId ?? null)}
+                scanPct={pct}
+                scannedBodyCount={sys.scannedBodyCount}
+                bodyCount={sys.bodyCount}
+                allBodiesFound={sys.allBodiesFound}
+                fssActive={guiFocus === 9}
+                saaActive={guiFocus === 10}
+                liveStatus={liveStatus}
+                loadout={loadout}
+                maxNonScoHaulLs={maxNonScoHaulLs}
+                minDssCreditsPerMinute={minDssCreditsPerMinute}
+                genesisBoosters={genesisForecast.confidenceBoosters}
+                genesisConfidencePct={genesisForecast.confidencePct}
+                autoDirectedNotice={surveyAutoDirected}
+                onSelectBody={(bid, oneToOne) => {
+                  onSelectBody(bid);
+                  genesisFocusSeqRef.current += 1;
+                  setGenesisFocusTrigger({ bodyId: bid, oneToOne: Boolean(oneToOne), seq: genesisFocusSeqRef.current });
+                }}
+                onPreviewEclipse={(ec) => {
+                  eclipsePreviewSeqRef.current += 1;
+                  setEclipsePreviewTrigger({ eclipse: ec, seq: eclipsePreviewSeqRef.current });
+                }}
+              />
+            ) : rightSidebarTab === 'astro' ? (
+              <SystemAstroSidebarPanel
+                bodies={detail.bodies}
+                selectedBodyId={selectedBodyId !== null ? selectedBodyId : (selectedBody?.bodyId ?? null)}
+                astroInteractions={astroInteractions}
+                showAstroInteractions={showAstroLocal}
+                onToggleAstroInteractions={(enabled) => {
+                  setShowAstroLocal(enabled);
+                  onToggleAstrophysicalInteractions?.(enabled);
+                }}
+                onZoomPhenomenon={(ph) => {
+                  if (!showAstroLocal) {
+                    setShowAstroLocal(true);
+                    onToggleAstrophysicalInteractions?.(true);
+                  }
+                  phenActionSeqRef.current += 1;
+                  setPhenomenonActionTrigger({ kind: 'zoom', phenomenon: ph, seq: phenActionSeqRef.current });
+                }}
+                onCapturePhenomenonPlate={(ph) => {
+                  phenActionSeqRef.current += 1;
+                  setPhenomenonActionTrigger({ kind: 'plate', phenomenon: ph, seq: phenActionSeqRef.current });
+                }}
+              />
+            ) : selectedBody ? (
+              <div className="space-y-3">
+                {futureProjection.isFuture && futureProjection.metaByBodyId[selectedBody.bodyId] && (() => {
+                  const fm: FutureBodyMeta = futureProjection.metaByBodyId[selectedBody.bodyId];
+                  return (
+                    <div className="rounded p-2.5 border border-sky-400/55 bg-sky-500/12 text-xs mono space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-sky-200 tracking-wider text-[10.5px]">
+                          ✦ {fm.badge} · +{futureEpochMY >= 1000 ? `${(futureEpochMY / 1000).toFixed(2)} GY` : `${Math.round(futureEpochMY)} MY`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setFutureEpochMY(0)}
+                          className="px-1.5 py-0.5 rounded bg-sky-500/25 hover:bg-sky-500/40 text-white text-[9px] font-bold cursor-pointer border border-sky-400/50"
+                        >
+                          RETURN TO NOW
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-sky-100/90 leading-relaxed">{fm.summary}</p>
+                    </div>
+                  );
+                })()}
+                <BodyScientificDossier
+                  body={selectedBody}
+                  allBodies={activeBodiesForOrrery}
+                  dataSource={dataSource}
+                  bodyStations={(detail.stations ?? []).filter(st => st.bodyId === selectedBody.bodyId)}
+                />
+              </div>
+            ) : (
+              <div className="text-xs mono text-zinc-400 p-4 text-center">
+                Select a star, planet, moon, or barycenter to inspect complete scientific telemetry.
+              </div>
+            )}
+          </div>
         </aside>
       </div>
     </div>

@@ -16,6 +16,7 @@ Everything you see on the terminal is rendered **live from real Journal, Spansh 
 * **30 Dynamic Astrophysical Phenomena (~99%):** Live first-principles simulations scaled from real body physics — Roche-lobe microquasars, Kerr ergospheres, Einstein lensing rings, magnetar flux loops, pulsar wind nebulae, circumbinary dust disks, 3D Cassini ring bending waves, polar aurorae, bow shocks, cryo-geyser plumes & more.
 * **Atmospheres, Stars & HDR Optics (~96%):** CIE 1931 spectral scattering, Sudarsky Class I–V giants, supercritical steam/ammonia regimes, calibrated O–Y stars, and dual-scale HDR optical bloom.
 * **3D Milky Way & Sector Radar (~90%):** Gaia DR3 volumetric barred-spiral galaxy with 1,000 Ly Spansh sector radar and 3D explored density highways.
+* **Planetary Genesis & Future Epoch Simulator:** Live thermodynamic snow lines, Hill-sphere nurseries, Holman–Wiegert binary cavities, Crida–Charnoz Roche-edge moonlets, and a non-destructive cosmic time-scrubber (`+10 MY` to `+5 GY`).
 * **Multi-Inset Telemetry Plates:** Auto-captured JWST-style scientific blueprints with live telephoto zoom insets and Discord archive uplink.
 
 *Note: Surface terrain is procedurally synthesized from scan data and E:D does not export planetary prime meridian epoch (W₀), so surface features may differ from in-game. Custom-built for this expedition — not currently available for public download.*
@@ -50,6 +51,7 @@ Control the live **C.E.P.H.E.U.S.** terminal right from Twitch chat! Camera & vi
 * **!scale [log|au|1:1]** — Switch Orrery scale mode (**!1:1** for true scale)
 * **!hz** — Toggle Goldilocks habitable zone rings
 * **!astro [on|off]** — Toggle 30 real-time synthetic astrophysics phenomena
+* **!genesis [on|off|now|10m|100m|500m|1g|5g]** — Toggle Planetary Genesis Forecast or scrub into a simulated Future Epoch
 * **!warp [pause|play|1x|10kx|100kx|1Mx|10Mx]** — Pause or speed up orbital time
 
 ### Expedition & Info
