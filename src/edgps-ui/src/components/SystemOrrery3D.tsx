@@ -62,6 +62,10 @@ import {
 import { buildAstrophysicalInteractionRig } from '../utils/astrophysicsEffects3D';
 import { createPlanetaryAuroraMaterial, createShepherdResonanceWaveMaterial } from '../utils/astrophysicsShaders3D';
 import { HdrOpticalBloomPipeline } from '../utils/hdrOpticalBloom';
+import { computeGenesisForecast, type GenesisForecastResult } from '../utils/genesisForecastEngine';
+import type { FutureEpochProjection } from '../utils/genesisFutureEpoch';
+import { compositeGenesisForecastPlateCanvas } from '../utils/genesisPlateRenderer';
+import { buildGenesisOverlayRig, type GenesisOverlayRig } from '../utils/genesisOverlay3D';
 
 export interface ManualExportPlateTrigger {
   systemAddress: number;
@@ -99,6 +103,21 @@ interface SystemOrrery3DProps {
   defaultShowDssRoute?: boolean;
   defaultShowAstrophysicalInteractions?: boolean;
   onToggleAstrophysicalInteractions?: (enabled: boolean) => void;
+  showGenesisForecast?: boolean;
+  onToggleGenesisForecast?: (enabled: boolean) => void;
+  genesisFocusTrigger?: { bodyId: number; oneToOne: boolean; seq: number } | null;
+  phenomenonActionTrigger?: { kind: 'zoom' | 'plate'; phenomenon: AstrophysicalInteraction; seq: number } | null;
+  eclipsePreviewTrigger?: { eclipse: EclipsePrediction; seq: number } | null;
+  /** When true (Desktop mode with 4-tab right sidebar), hides floating top-left/top-right HUD cards to free 100% of the 3D viewport */
+  dockHudToSidebar?: boolean;
+  /** Non-zero when rendering a non-destructive Future Epoch synthetic projection (+Δt MY) */
+  futureEpochMY?: number;
+  onResetFutureEpoch?: () => void;
+  /** Optional baseline present-day Genesis forecast from parent so badge counts stay synced during Future Epoch */
+  baselineGenesisForecast?: GenesisForecastResult | null;
+  futureProjection?: FutureEpochProjection | null;
+  /** Incremented to capture a stamped Theoretical Genesis Forecast PNG directly to Pictures\CEPHEUS */
+  captureGenesisPlateSeq?: number;
   maxNonScoHaulLs?: number;
   minDssCreditsPerMinute?: number;
   simulatedTransitDistLs?: number | null;
@@ -306,6 +325,17 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
   defaultShowDssRoute = true,
   defaultShowAstrophysicalInteractions = true,
   onToggleAstrophysicalInteractions,
+  showGenesisForecast: controlledShowGenesis,
+  onToggleGenesisForecast,
+  genesisFocusTrigger = null,
+  phenomenonActionTrigger = null,
+  eclipsePreviewTrigger = null,
+  dockHudToSidebar = false,
+  futureEpochMY = 0,
+  onResetFutureEpoch,
+  baselineGenesisForecast = null,
+  futureProjection = null,
+  captureGenesisPlateSeq = 0,
   maxNonScoHaulLs = 50000,
   minDssCreditsPerMinute = 400000,
   simulatedTransitDistLs = null,
@@ -357,6 +387,44 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
   }, [defaultShowAstrophysicalInteractions]);
   const astroInteractions = useMemo(() => detectAstrophysicalInteractions(bodies), [bodies]);
   const [astroHudExpanded, setAstroHudExpanded] = useState(true);
+  const [internalShowGenesis, setInternalShowGenesis] = useState(false);
+  const showGenesisForecast = controlledShowGenesis !== undefined ? controlledShowGenesis : internalShowGenesis;
+  const setShowGenesisForecast = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(showGenesisForecast) : next;
+    setInternalShowGenesis(resolved);
+    onToggleGenesisForecast?.(resolved);
+  };
+  const showGenesisForecastRef = useRef(showGenesisForecast);
+  showGenesisForecastRef.current = showGenesisForecast;
+  const computedGenesisForecast = useMemo(
+    () =>
+      baselineGenesisForecast && futureEpochMY === 0
+        ? baselineGenesisForecast
+        : computeGenesisForecast({
+            systemName: systemDisplayName || systemName || 'UNKNOWN',
+            bodies,
+            bodyCount,
+            scannedBodyCount,
+            isHonked,
+            allBodiesFound,
+            dataSource
+          }),
+    [baselineGenesisForecast, futureEpochMY, systemDisplayName, systemName, bodies, bodyCount, scannedBodyCount, isHonked, allBodiesFound, dataSource]
+  );
+  const genesisForecast = computedGenesisForecast;
+  const genesisBadgeCount = (baselineGenesisForecast ?? genesisForecast).candidates.length;
+  const genesisForecastRef = useRef(genesisForecast);
+  genesisForecastRef.current = genesisForecast;
+  const futureProjectionRef = useRef(futureProjection);
+  futureProjectionRef.current = futureProjection;
+  const pendingGenesisPlateRef = useRef(false);
+  const lastGenesisPlateSeqRef = useRef(0);
+  useEffect(() => {
+    if (captureGenesisPlateSeq > 0 && captureGenesisPlateSeq !== lastGenesisPlateSeqRef.current) {
+      lastGenesisPlateSeqRef.current = captureGenesisPlateSeq;
+      pendingGenesisPlateRef.current = true;
+    }
+  }, [captureGenesisPlateSeq]);
   const [displayMenuOpen, setDisplayMenuOpen] = useState(false);
   const [plateMenuOpen, setPlateMenuOpen] = useState(false);
   const [plateDest, setPlateDest] = useState<'archive' | 'export_pictures'>('archive');
@@ -1525,6 +1593,85 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
     setCameraModeUi('focus_body');
     snapSpotCheckCamRef.current = true;
   }, [focusBodyTrigger?.seq, focusBodyTrigger?.bodyId, bodies, saaActive, isSurfaceEngaged, hostStarByBodyId]);
+
+  // Sidebar Genesis Forecast FOCUS button trigger (switches to 1:1 for Roche moonlets, frames host cleanly)
+  const lastGenesisFocusSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (!genesisFocusTrigger || genesisFocusTrigger.seq === lastGenesisFocusSeqRef.current) return;
+    lastGenesisFocusSeqRef.current = genesisFocusTrigger.seq;
+    const { bodyId: targetBodyId, oneToOne } = genesisFocusTrigger;
+    if (oneToOne) {
+      const wasAlready1to1 = scaleModeRef.current === 'true_1to1';
+      setScaleMode('true_1to1');
+      handleManualSelectBody(targetBodyId);
+      if (!wasAlready1to1) {
+        window.setTimeout(() => {
+          cameraModeRef.current = 'focus_body';
+          manualZoomRef.current = false;
+        }, 80);
+      }
+    } else {
+      handleManualSelectBody(targetBodyId);
+    }
+  }, [genesisFocusTrigger?.seq, genesisFocusTrigger?.bodyId, genesisFocusTrigger?.oneToOne]);
+
+  // Sidebar ASTRO tab action trigger (1:1 phenomenon zoom or unified Phenomenon Telemetry Plate capture)
+  const lastPhenActionSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (!phenomenonActionTrigger || phenomenonActionTrigger.seq === lastPhenActionSeqRef.current) return;
+    lastPhenActionSeqRef.current = phenomenonActionTrigger.seq;
+    const { kind, phenomenon: ph } = phenomenonActionTrigger;
+    if (kind === 'zoom') {
+      const targetId = getPhenomenonZoomTargetId(ph);
+      const wasAlready1to1 = scaleModeRef.current === 'true_1to1';
+      setScaleMode('true_1to1');
+      clearHighValueCooldown();
+      const hStarId = hostStarByBodyId.get(targetId) ?? null;
+      if (hStarId !== null) {
+        focusedStarIdRef.current = hStarId;
+        setFocusedStarIdUi(hStarId);
+      }
+      selectedRef.current = targetId;
+      prevSelectedBodyIdRef.current = targetId;
+      cameraModeRef.current = 'focus_body';
+      manualZoomRef.current = false;
+      setCameraModeUi('focus_body');
+      snapSpotCheckCamRef.current = true;
+      onSelectBody(targetId);
+      if (!wasAlready1to1) {
+        window.setTimeout(() => {
+          cameraModeRef.current = 'focus_body';
+          manualZoomRef.current = false;
+          snapSpotCheckCamRef.current = true;
+        }, 80);
+      }
+    } else if (kind === 'plate') {
+      const spotGroups = groupPhenomenaBySpot(astroInteractions);
+      const spot = spotGroups.find((g) => g.items.some((x) => x.id === ph.id));
+      const spec = resolvePhenomenonCaptureSpec(
+        spot ?? { lead: ph, items: [ph], bodyIds: [ph.primaryId, ph.secondaryId], autoSnap: ph.autoSnap }
+      );
+      startPlateCapture(
+        spec.leadId,
+        false,
+        undefined,
+        spec.reasonHint,
+        undefined,
+        undefined,
+        spec.frameMode,
+        'true_1to1',
+        spec.sharedBary
+      );
+    }
+  }, [phenomenonActionTrigger?.seq]);
+
+  // Sidebar SURVEY tab Eclipse PEAK preview trigger
+  const lastEclipsePreviewSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (!eclipsePreviewTrigger || eclipsePreviewTrigger.seq === lastEclipsePreviewSeqRef.current) return;
+    lastEclipsePreviewSeqRef.current = eclipsePreviewTrigger.seq;
+    handlePreviewEclipse(eclipsePreviewTrigger.eclipse);
+  }, [eclipsePreviewTrigger?.seq]);
 
   // 3b) Immediate Spot-Check feedback: if user enables Spot-Check Auto-Zoom while already on a world, zoom right in!
   const prevSpotCheckZoomRef = useRef<boolean>(spotCheckZoom);
@@ -3547,6 +3694,8 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
         incGroup.add(periGroup);
 
         // Compute telemetry provenance & structural desync level for 3D hologram glitch rendering
+        const isGenesisSynth = n.body.scanType === 'Genesis_Projected' || n.body.bodyId <= -1000;
+        const isGenesisRocheMoon = n.body.bodyId <= -2000;
         const bodyProv = getBodyProvenance(n.body, dataSource);
         const missingParent = n.body.category === 'Planet' && (n.body.parentBodyId === null || n.body.parentBodyId === undefined);
         const missingPhys = (n.body.category === 'Planet' || n.body.category === 'Star') && n.body.radius === null && n.body.mass === null;
@@ -3556,17 +3705,23 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
           !missingPhys &&
           (n.body.category === 'Star' || (n.body.meanAnomaly !== null && n.body.meanAnomaly !== undefined));
         const glitchLevel: 0 | 1 | 2 =
-          bodyProv === 'local' || hasExactSpansh
-            ? 0
-            : (missingParent || missingPhys || hasSplitTelemetry || bodyProv === 'synthesized')
-              ? 2
-              : 1;
+          isGenesisSynth
+            ? 1
+            : bodyProv === 'local' || hasExactSpansh
+              ? 0
+              : (missingParent || missingPhys || hasSplitTelemetry || bodyProv === 'synthesized')
+                ? 2
+                : 1;
         const holoColor =
-          bodyProv === 'eddn' || bodyProv === 'spansh'
-            ? 0x22d3ee
-            : bodyProv === 'synthesized'
-              ? 0xa78bfa
-              : 0xf59e0b;
+          isGenesisSynth
+            ? isGenesisRocheMoon
+              ? 0xe879f9
+              : 0x34d399
+            : bodyProv === 'eddn' || bodyProv === 'spansh'
+              ? 0x22d3ee
+              : bodyProv === 'synthesized'
+                ? 0xa78bfa
+                : 0xf59e0b;
 
         // True elliptical orbit path with parent at focus!
         let orbitMat: THREE.LineBasicMaterial | THREE.LineDashedMaterial | undefined;
@@ -3580,7 +3735,7 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
           }
           const isTerra = !!n.body.terraformState;
           const oGeo = new THREE.BufferGeometry().setFromPoints(pts);
-          baseOrbitOpacity = isTerra ? 0.65 : glitchLevel === 2 ? 0.42 : glitchLevel === 1 ? 0.34 : 0.22;
+          baseOrbitOpacity = isGenesisSynth ? 0.72 : isTerra ? 0.65 : glitchLevel === 2 ? 0.42 : glitchLevel === 1 ? 0.34 : 0.22;
           if (glitchLevel >= 1) {
             const dashScale = Math.max(0.8, n.aDisplay * 0.045);
             const dMat = new THREE.LineDashedMaterial({
@@ -6500,6 +6655,8 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
     const interactionRig = buildAstrophysicalInteractionRig(detectedInteractions);
     interactionRig.group.visible = showAstroInteractionsRef.current;
     scene.add(interactionRig.group);
+    let genesisRig: GenesisOverlayRig | null = null;
+    let genesisRigForecast: typeof genesisForecastRef.current | null = null;
     const getInteractionBodyWorldPos = (bid: number, out: THREE.Vector3): boolean => {
       const an = animatedByBodyId.get(bid);
       if (!an) return false;
@@ -6845,6 +7002,27 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
           getInteractionBodyVisualRadius,
           getInteractionOrbitalFrame
         );
+      }
+
+      // Lazy 3D Planetary Genesis & Formation Forecast Overlay (zero GPU/CPU cost when OFF)
+      const showGenesisNow = showGenesisForecastRef.current && !plateCaptureRef.current?.active;
+      if (showGenesisNow) {
+        if (!genesisRig || genesisRigForecast !== genesisForecastRef.current) {
+          if (genesisRig) {
+            scene.remove(genesisRig.group);
+            genesisRig.dispose();
+          }
+          genesisRigForecast = genesisForecastRef.current;
+          genesisRig = buildGenesisOverlayRig(genesisRigForecast, animatedByBodyId, scaleMode, {
+            hideNurseryMarkers: futureEpochMY > 0
+          });
+          scene.add(genesisRig.group);
+        }
+        genesisRig.group.visible = true;
+        scene.updateMatrixWorld();
+        genesisRig.update(realClockSec);
+      } else if (genesisRig) {
+        genesisRig.group.visible = false;
       }
 
       // Live In-System Supercruise Transit Route: full course arc + steady looping ship sweep
@@ -9270,6 +9448,20 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
             }
           }
         }
+
+        // Planetary Genesis & Formation Forecast Overlay Callouts (strictly hidden when GENESIS is OFF)
+        if (showGenesisForecastRef.current && genesisRig && !plateCaptureRef.current?.active) {
+          for (const anchor of genesisRig.getLabelAnchors()) {
+            wp.copy(anchor.worldPos).project(camera);
+            if (wp.z <= 1 && wp.z >= -1) {
+              const sx = (wp.x * 0.5 + 0.5) * rect.width;
+              const sy = (-wp.y * 0.5 + 0.5) * rect.height;
+              if (sx >= 12 && sx <= rect.width - 12 && sy >= 12 && sy <= rect.height - 58) {
+                html += `<div style="position:absolute;left:${sx + 8}px;top:${sy - 10}px;color:${anchor.colorCss};background:rgba(4,8,14,0.82);border:1px dashed ${anchor.colorCss}99;padding:1px 5px;border-radius:3px;" class="mono text-[9px] font-bold whitespace-nowrap pointer-events-none">${anchor.text}</div>`;
+              }
+            }
+          }
+        }
         if (html !== lastLabelHtml) {
           labelEl.innerHTML = html;
           lastLabelHtml = html;
@@ -9277,6 +9469,66 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
       }
 
       renderSceneWithLensing();
+
+      // Frame-accurate Stamped Theoretical Genesis Forecast Plate Capture (exports PNG -> Pictures\CEPHEUS, never Atlas)
+      if (pendingGenesisPlateRef.current) {
+        pendingGenesisPlateRef.current = false;
+        const proj: FutureEpochProjection = futureProjectionRef.current ?? {
+          epochDeltaMY: futureEpochMY,
+          isFuture: futureEpochMY > 0,
+          projectedBodies: bodies,
+          metaByBodyId: {},
+          lostBodies: [],
+          events: [],
+          syntheticCount: 0,
+          evolvedStarCount: 0,
+          engulfedCount: 0
+        };
+        const baseFc = baselineGenesisForecast ?? genesisForecastRef.current;
+        const dims = plateResToDimensions(graphicsPrefs.plateResolution);
+        const plateCanvas = compositeGenesisForecastPlateCanvas(renderer.domElement, {
+          systemName: systemDisplayName || systemName || 'UNKNOWN SYSTEM',
+          commanderName,
+          shipName,
+          forecast: baseFc,
+          projection: proj,
+          width: dims.width,
+          height: dims.height
+        });
+        const epochLbl =
+          proj.isFuture
+            ? proj.epochDeltaMY >= 1000
+              ? `+${(proj.epochDeltaMY / 1000).toFixed(2)} GY`
+              : `+${Math.round(proj.epochDeltaMY)} MY`
+            : 'PRESENT FORECAST';
+        const snapSeq = ++plateBannerSeqRef.current;
+        clearPlateBannerTimer();
+        setPlateBanner({ phase: 'flash', label: `GENESIS FORECAST · ${epochLbl}` });
+        void canvasToPngDataUrlAsync(plateCanvas)
+          .then((pngDataUrl) =>
+            api.exportSnapshotToPictures({
+              systemName: systemDisplayName || systemName || 'UNKNOWN',
+              bodyName: `GENESIS_${epochLbl.replace(/[^A-Za-z0-9]+/g, '_')}`,
+              headline: `THEORETICAL GENESIS FORECAST · ${epochLbl}`,
+              imagePngBase64: pngDataUrl
+            })
+          )
+          .then((res) => {
+            if (plateBannerSeqRef.current !== snapSeq) return;
+            setPlateBanner({
+              phase: 'saved',
+              label: `GENESIS FORECAST · ${epochLbl}`,
+              customSavedMessage: res?.fileName
+                ? `✓ FORECAST PLATE EXPORTED → Pictures\\CEPHEUS\\${res.fileName}`
+                : `✓ FORECAST PLATE EXPORTED → Pictures\\CEPHEUS`
+            });
+            scheduleClearPlateBanner(3200, snapSeq);
+          })
+          .catch(() => {
+            if (plateBannerSeqRef.current !== snapSeq) return;
+            scheduleClearPlateBanner(900, snapSeq);
+          });
+      }
     };
 
     animId = requestAnimationFrame(animate);
@@ -9300,6 +9552,7 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
       window.removeEventListener('resize', onResize);
       // Dispose scene geometries & materials cleanly while keeping the single WebGLRenderer & cached procedural textures alive
       interactionRig.dispose();
+      genesisRig?.dispose();
       scene.traverse(obj => {
         if (
           obj instanceof THREE.Mesh ||
@@ -9348,7 +9601,8 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
         </div>
       )}
 
-      {/* Goldilocks Habitable / Terraformable Zone Key + Active Astrophysical Phenomena Panel */}
+      {/* Goldilocks Habitable / Terraformable Zone Key + Active Astrophysical Phenomena Panel (Stream/standalone only when right sidebar is not docked) */}
+      {!dockHudToSidebar && (
       <div className="absolute top-3 left-4 pointer-events-none flex flex-col gap-2 max-w-[300px] z-20">
       {showHabitableZone && (
         <div className="pointer-events-auto rounded hud-panel px-3 py-2 text-[11px] mono">
@@ -9559,6 +9813,33 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
         </div>
       )}
       </div>
+      )}
+
+      {/* Future Epoch Synthetic Projection Read-Only Banner (unmistakable separation from observed reality) */}
+      {futureEpochMY > 0 && (
+        <div
+          className="absolute top-3 left-1/2 -translate-x-1/2 z-30 pointer-events-auto rounded hud-panel px-3.5 py-1.5 text-[11px] mono flex items-center gap-2.5 border shadow-2xl"
+          style={{
+            borderColor: 'rgba(56,189,248,0.75)',
+            background: 'rgba(6,18,32,0.92)',
+            boxShadow: '0 0 22px rgba(56,189,248,0.28)'
+          }}
+        >
+          <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse shrink-0" />
+          <span className="font-bold tracking-wider text-sky-200 whitespace-nowrap">
+            ✦ FUTURE EPOCH SIMULATION · +{futureEpochMY >= 1000 ? `${(futureEpochMY / 1000).toFixed(2)} GY` : `${Math.round(futureEpochMY)} MY`} · SYNTHETIC PROJECTION
+          </span>
+          {onResetFutureEpoch && (
+            <button
+              type="button"
+              onClick={onResetFutureEpoch}
+              className="px-2 py-0.5 rounded bg-sky-500/25 hover:bg-sky-500/45 text-white border border-sky-400/60 text-[10px] font-bold cursor-pointer whitespace-nowrap"
+            >
+              RETURN TO NOW
+            </button>
+          )}
+        </div>
+      )}
 
       {/* In-System Locked Target / Surface Telemetry Pill / Post-DSS Galaxy Return Countdown */}
       {(surfaceBody || lockedTargetBody || galaxyReturnSeconds !== null) && (
@@ -9734,7 +10015,8 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
         </div>
       )}
 
-      {/* Live Survey Progress + Valuable DSS Targets Checklist */}
+      {/* Live Survey Progress + Valuable DSS Targets Checklist (Stream/standalone only when docked to right sidebar) */}
+      {!dockHudToSidebar && (
       <div className="absolute top-3 right-4 pointer-events-auto rounded hud-panel px-3 py-2 text-[11px] mono w-[290px] max-w-[calc(100%-2rem)]">
         <button
           type="button"
@@ -10166,6 +10448,7 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Scientific Keplerian Controls Overlay (Stream Mode shows clean minimal live UTC pill only) */}
       <div className="absolute bottom-3 left-4 right-4 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
@@ -10247,6 +10530,26 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
               </button>
             )}
 
+            {/* Direct 1-Click GENESIS Forecast Overlay Pill (Theoretical Astrophysics) */}
+            <button
+              type="button"
+              onClick={() => setShowGenesisForecast(v => !v)}
+              className="px-2 py-0.5 rounded font-bold cursor-pointer border flex items-center gap-1 transition"
+              style={{
+                borderColor: showGenesisForecast ? '#34d399' : 'var(--t-border-subtle)',
+                background: showGenesisForecast ? 'rgba(16,185,129,0.18)' : 'rgba(255,255,255,0.04)',
+                color: showGenesisForecast ? '#6ee7b7' : '#a1a1aa'
+              }}
+              title="Toggle Theoretical Planetary Genesis & Formation Forecast Overlay (Snow lines, Hill stability nurseries, Binary cavities, Roche-edge moonlets)"
+            >
+              <span>✦ GENESIS</span>
+              {genesisBadgeCount > 0 && (
+                <span className="px-1 rounded text-[9px] bg-emerald-500/25 text-emerald-200 border border-emerald-400/40">
+                  {genesisBadgeCount}
+                </span>
+              )}
+            </button>
+
             {/* Compact DISPLAY Popover (tucks secondary visual overlays & Solar Sync cleanly off the main bar) */}
             <div className="relative">
               <button
@@ -10292,6 +10595,19 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
                   >
                     <span>Goldilocks HZ</span>
                     <span className="font-bold">{showHabitableZone ? 'ON' : 'OFF'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowGenesisForecast(v => !v)}
+                    className="w-full flex items-center justify-between px-2 py-1 rounded border cursor-pointer hover:bg-white/10"
+                    style={{
+                      borderColor: showGenesisForecast ? 'rgba(52,211,153,0.65)' : 'rgba(255,255,255,0.1)',
+                      color: showGenesisForecast ? '#6ee7b7' : '#a1a1aa'
+                    }}
+                    title="Toggle Theoretical Planetary Genesis & Formation Forecast Overlay (Snow/CO lines, Hill nurseries, Binary cavities, Roche moonlets)"
+                  >
+                    <span className="truncate">✦ Genesis Forecast{genesisBadgeCount > 0 ? ` (${genesisBadgeCount})` : ''}</span>
+                    <span className="font-bold">{showGenesisForecast ? 'ON' : 'OFF'}</span>
                   </button>
                   {dssPlan.recommended.length > 0 && (
                     <button
@@ -10500,6 +10816,33 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
                       className="absolute bottom-8 left-0 z-30 w-60 rounded hud-panel p-1.5 border text-[11px] mono space-y-1 shadow-2xl"
                       style={{ borderColor: plateDest === 'export_pictures' ? 'rgba(52,211,153,0.55)' : 'rgba(56,189,248,0.45)', background: 'rgba(6,8,12,0.96)' }}
                     >
+                      {/* Stamped Theoretical Genesis Forecast Plate Export (Always PNG -> Pictures\CEPHEUS, never pollutes Atlas) */}
+                      {(showGenesisForecast || futureEpochMY > 0) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPlateMenuOpen(false);
+                            pendingGenesisPlateRef.current = true;
+                          }}
+                          className="w-full text-left px-2 py-1.5 rounded border border-sky-400/55 bg-sky-500/15 hover:bg-sky-500/28 text-sky-100 cursor-pointer flex items-center justify-between gap-2 mb-1"
+                          title="Export a stamped Theoretical Genesis Forecast PNG directly to Pictures\\CEPHEUS (never saved as an observed discovery)"
+                        >
+                          <span className="truncate font-bold">✦ Forecast Plate</span>
+                          <span className="text-[9px] text-sky-300 shrink-0 font-bold">
+                            {futureEpochMY > 0
+                              ? futureEpochMY >= 1000
+                                ? `+${(futureEpochMY / 1000).toFixed(1)}G PNG`
+                                : `+${Math.round(futureEpochMY)}M PNG`
+                              : 'PNG'}
+                          </span>
+                        </button>
+                      )}
+                      {futureEpochMY > 0 ? (
+                        <div className="px-2 py-1.5 text-[9.5px] text-zinc-400 border-t border-white/10">
+                          Observed Discovery Plates are locked while in Future Epoch simulation. Return to NOW to capture real cartography plates.
+                        </div>
+                      ) : (
+                      <>
                       {/* Output Destination Toggle: Atlas+Discord vs Full PNG directly to Pictures\CEPHEUS */}
                       <div className="grid grid-cols-2 gap-1 pb-1 mb-0.5 border-b border-white/10 text-[9.5px] font-bold">
                         <button
@@ -10736,6 +11079,8 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
                           </button>
                         );
                       })()}
+                      </>
+                      )}
                     </div>
                   )}
                 </div>

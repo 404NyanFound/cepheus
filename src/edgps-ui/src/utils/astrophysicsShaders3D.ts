@@ -755,7 +755,12 @@ export function buildParabolicBowShockGeometry(maxRadius = 1.0, depth = 1.25, uS
   return geo;
 }
 
-export function buildPinwheelSpiralGeometry(turns = 2.0, segs = 96): THREE.BufferGeometry {
+/**
+ * True 3D flared volumetric Archimedean spiral tube (used by Common Envelope spiral-in ejecta
+ * and Wolf-Rayet colliding-wind pinwheel plumes). Replaces flat 2D y=0 ribbons with a smooth
+ * hydrostatically flared elliptical cross-section H(r) ~ u^1.15 and proper 3D outward normals.
+ */
+export function buildPinwheelSpiralGeometry(turns = 2.0, segs = 96, radialSegs = 12): THREE.BufferGeometry {
   const pos: number[] = [];
   const norm: number[] = [];
   const uv: number[] = [];
@@ -765,21 +770,45 @@ export function buildPinwheelSpiralGeometry(turns = 2.0, segs = 96): THREE.Buffe
     const u = i / segs;
     const th = u * Math.PI * 2 * turns;
     const rCenter = 0.25 + u * 2.6;
-    const halfW = 0.06 + u * 0.28;
+    // Radial width & hydrostatic vertical flare grow smoothly as ejecta expands outward
+    const halfW = 0.065 + u * 0.28;
+    const halfH = 0.048 + Math.pow(u, 1.15) * 0.24;
     const cx = Math.cos(th);
     const sz = Math.sin(th);
-    pos.push(cx * (rCenter - halfW), 0, sz * (rCenter - halfW));
-    pos.push(cx * (rCenter + halfW), 0, sz * (rCenter + halfW));
-    norm.push(0, 1, 0, 0, 1, 0);
-    uv.push(u, 0, u, 1);
+
+    for (let j = 0; j <= radialSegs; j++) {
+      const phi = (j / radialSegs) * Math.PI * 2;
+      const cosP = Math.cos(phi);
+      const sinP = Math.sin(phi);
+      const rLocal = rCenter + cosP * halfW;
+      const yLocal = sinP * halfH;
+
+      pos.push(cx * rLocal, yLocal, sz * rLocal);
+
+      // Outward normal on the elliptical tube cross-section
+      const nx = cx * (cosP / Math.max(0.01, halfW));
+      const ny = sinP / Math.max(0.01, halfH);
+      const nz = sz * (cosP / Math.max(0.01, halfW));
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      norm.push(nx / nLen, ny / nLen, nz / nLen);
+
+      // Map v cleanly across [0..1] peaking at the dense core (0.5) so existing bow-shock / plasma shaders
+      // stay luminous through the spiral core and feather softly around the 3D outer envelope.
+      const vCore = 0.5 + 0.48 * Math.sin(phi * 0.5) * Math.sign(cosP || 1);
+      uv.push(u, Math.max(0.02, Math.min(0.98, 0.5 + 0.45 * cosP)));
+      void vCore;
+    }
   }
 
+  const ringStride = radialSegs + 1;
   for (let i = 0; i < segs; i++) {
-    const a = i * 2;
-    const b = a + 1;
-    const c = a + 2;
-    const d = a + 3;
-    idx.push(a, c, b, b, c, d);
+    for (let j = 0; j < radialSegs; j++) {
+      const a = i * ringStride + j;
+      const b = a + 1;
+      const c = (i + 1) * ringStride + j;
+      const d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
   }
 
   const geo = new THREE.BufferGeometry();

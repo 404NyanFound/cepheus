@@ -410,7 +410,7 @@ public sealed partial class TwitchChatService : IDisposable
     }
 
     public static string BuildCompactHelpList(string sender) =>
-        $"@{sender} C.E.P.H.E.U.S. | Tabs: !galaxy !system !archive !search !ship !atlas | Views: !orrery !schematic !lineup !sys !bodies !body !terra !latest !replay | 3D: !cam !scale !1:1 !hz !astro !warp | Turns: !turn !done !leave | Info: !cepheus !science !here !mission !route !next !fuel !unsold !stats !records !edsm !suggest | Use \"!<cmd> --help\" for details.";
+        $"@{sender} C.E.P.H.E.U.S. | Tabs: !galaxy !system !archive !search !ship !atlas | Views: !orrery !schematic !lineup !sys !bodies !body !terra !latest !replay | 3D: !cam !scale !1:1 !hz !astro !genesis !warp | Turns: !turn !done !leave | Info: !cepheus !science !here !mission !route !next !fuel !unsold !stats !records !edsm !suggest | Use \"!<cmd> --help\" for details.";
 
     public static string? GetCommandHelp(string rawCommand)
     {
@@ -461,6 +461,8 @@ public sealed partial class TwitchChatService : IDisposable
                 "Usage: !hz — Toggles the Stefan-Boltzmann Goldilocks Earth-like & Terraformable Habitable Zone bands in the 3D Orrery.",
             "!astro" or "!phenomena" =>
                 "Usage: !astro [on|off] (alias: !phenomena) — Toggles C.E.P.H.E.U.S.'s 30 real-time synthetic & theoretical astrophysics effects (microquasars, Kerr ergospheres, magnetars, circumbinary disks, 3D ring waves, aurorae & bow shocks) in the 3D Orrery.",
+            "!genesis" or "!future" or "!epoch" =>
+                "Usage: !genesis [on|off|now|10m|50m|100m|500m|1g|5g] (aliases: !future !epoch) — Toggles the Theoretical Planetary Genesis & Formation Forecast overlay (snow lines, Hill nurseries, binary cavities, Roche moonlets) or scrubs forward in cosmic time (+10 MY to +5 GY) non-destructively.",
             "!warp" or "!speed" =>
                 "Usage: !warp <pause|1x|10kx|100kx|1mx|10mx> (or !speed) — Adjusts 3D Orrery orbital simulation speed, or snaps back to live real-time (1x).",
             "!where" or "!here" or "!loc" or "!location" =>
@@ -1203,6 +1205,60 @@ public sealed partial class TwitchChatService : IDisposable
                 {
                     dispatched = new TerminalCommand { Action = "OrreryControl", Parameter = "astro", Source = $"twitch:{sender}" };
                     chatReply = $"@{sender} Toggled 3D Orrery Synthetic Astrophysics (30 dynamic phenomena).";
+                }
+                break;
+            }
+
+            case "!genesis":
+            case "!future":
+            case "!epoch":
+            {
+                var gArg = arg.Trim().ToLowerInvariant().Replace("+", "").Replace(" ", "");
+                if (gArg is "on" or "enable" or "show")
+                {
+                    dispatched = new TerminalCommand { Action = "OrreryControl", Parameter = "genesis:on", Source = $"twitch:{sender}" };
+                    chatReply = $"@{sender} Enabled Theoretical Planetary Genesis & Formation Forecast overlay.";
+                }
+                else if (gArg is "off" or "disable" or "hide")
+                {
+                    dispatched = new TerminalCommand { Action = "OrreryControl", Parameter = "genesis:off", Source = $"twitch:{sender}" };
+                    chatReply = $"@{sender} Disabled Planetary Genesis overlay and returned to Present Observed Epoch.";
+                }
+                else if (gArg is "now" or "present" or "reset" or "0" or "0m" or "0my")
+                {
+                    dispatched = new TerminalCommand { Action = "OrreryControl", Parameter = "genesis:epoch:0", Source = $"twitch:{sender}" };
+                    chatReply = $"@{sender} Returned Future Epoch Simulator to Present Observed Epoch (NOW).";
+                }
+                else if (!string.IsNullOrWhiteSpace(gArg))
+                {
+                    double? parsedMY = null;
+                    if (gArg.EndsWith("gy") && double.TryParse(gArg[..^2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var gy1))
+                        parsedMY = gy1 * 1000.0;
+                    else if (gArg.EndsWith("g") && double.TryParse(gArg[..^1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var gy2))
+                        parsedMY = gy2 * 1000.0;
+                    else if (gArg.EndsWith("my") && double.TryParse(gArg[..^2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var my1))
+                        parsedMY = my1;
+                    else if (gArg.EndsWith("m") && double.TryParse(gArg[..^1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var my2))
+                        parsedMY = my2;
+                    else if (double.TryParse(gArg, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var my3))
+                        parsedMY = my3;
+
+                    if (parsedMY is > 0 and <= 10000)
+                    {
+                        var roundedMY = Math.Round(parsedMY.Value);
+                        var fmt = roundedMY >= 1000 ? $"+{roundedMY / 1000.0:0.##} GY" : $"+{roundedMY:0} MY";
+                        dispatched = new TerminalCommand { Action = "OrreryControl", Parameter = $"genesis:epoch:{roundedMY:0}", Source = $"twitch:{sender}" };
+                        chatReply = $"@{sender} Projected 3D Orrery forward to Theoretical Future Epoch {fmt} (read-only simulation).";
+                    }
+                    else
+                    {
+                        chatReply = $"@{sender} Usage: !genesis [on|off|now|10m|50m|100m|500m|1g|5g] (max 10g).";
+                    }
+                }
+                else
+                {
+                    dispatched = new TerminalCommand { Action = "OrreryControl", Parameter = "genesis", Source = $"twitch:{sender}" };
+                    chatReply = $"@{sender} Toggled Theoretical Planetary Genesis & Formation Forecast overlay.";
                 }
                 break;
             }
