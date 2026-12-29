@@ -64,7 +64,11 @@ import { createPlanetaryAuroraMaterial, createShepherdResonanceWaveMaterial } fr
 import { HdrOpticalBloomPipeline } from '../utils/hdrOpticalBloom';
 import { computeGenesisForecast, type GenesisForecastResult } from '../utils/genesisForecastEngine';
 import type { FutureEpochProjection } from '../utils/genesisFutureEpoch';
-import { compositeGenesisForecastPlateCanvas } from '../utils/genesisPlateRenderer';
+import {
+  compositeGenesisForecastPlateCanvas,
+  type GenesisPlateCalloutAnchor,
+  type GenesisPlateInset
+} from '../utils/genesisPlateRenderer';
 import { buildGenesisOverlayRig, type GenesisOverlayRig } from '../utils/genesisOverlay3D';
 
 export interface ManualExportPlateTrigger {
@@ -4257,6 +4261,7 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
               );
               mesh.rotation.x = Math.PI / 2;
               mesh.userData.hideInPlate = true;
+              mesh.userData.isGoldilocksBand = true;
               pivot.add(mesh);
             };
 
@@ -4269,7 +4274,10 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
               }
               const geo = new THREE.BufferGeometry().setFromPoints(pts);
               const mat = new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false });
-              pivot.add(new THREE.LineLoop(geo, mat));
+              const borderLoop = new THREE.LineLoop(geo, mat);
+              borderLoop.userData.hideInPlate = true;
+              borderLoop.userData.isGoldilocksBand = true;
+              pivot.add(borderLoop);
             };
 
             // Non-overlapping concentric bands (zero z-fighting)
@@ -9470,7 +9478,10 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
 
       renderSceneWithLensing();
 
-      // Frame-accurate Stamped Theoretical Genesis Forecast Plate Capture (exports PNG -> Pictures\CEPHEUS, never Atlas)
+      // Frame-accurate Auto-Framed Stamped Theoretical Genesis Forecast Blueprint Plate
+      // Temporarily positions camera at a 42° elevated hero orbital vantage, projects real 3D
+      // callout leader anchors, captures a synchronous 1:1 telephoto inset window, and restores
+      // the user's exact camera & HUD visibility in the same tick (zero flicker, never Atlas).
       if (pendingGenesisPlateRef.current) {
         pendingGenesisPlateRef.current = false;
         const proj: FutureEpochProjection = futureProjectionRef.current ?? {
@@ -9485,49 +9496,446 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
           engulfedCount: 0
         };
         const baseFc = baselineGenesisForecast ?? genesisForecastRef.current;
+        const activeFc = genesisForecastRef.current;
         const dims = plateResToDimensions(graphicsPrefs.plateResolution);
-        const plateCanvas = compositeGenesisForecastPlateCanvas(renderer.domElement, {
-          systemName: systemDisplayName || systemName || 'UNKNOWN SYSTEM',
-          commanderName,
-          shipName,
-          forecast: baseFc,
-          projection: proj,
-          width: dims.width,
-          height: dims.height
-        });
-        const epochLbl =
-          proj.isFuture
-            ? proj.epochDeltaMY >= 1000
-              ? `+${(proj.epochDeltaMY / 1000).toFixed(2)} GY`
-              : `+${Math.round(proj.epochDeltaMY)} MY`
-            : 'PRESENT FORECAST';
-        const snapSeq = ++plateBannerSeqRef.current;
-        clearPlateBannerTimer();
-        setPlateBanner({ phase: 'flash', label: `GENESIS FORECAST · ${epochLbl}` });
-        void canvasToPngDataUrlAsync(plateCanvas)
-          .then((pngDataUrl) =>
-            api.exportSnapshotToPictures({
-              systemName: systemDisplayName || systemName || 'UNKNOWN',
-              bodyName: `GENESIS_${epochLbl.replace(/[^A-Za-z0-9]+/g, '_')}`,
-              headline: `THEORETICAL GENESIS FORECAST · ${epochLbl}`,
-              imagePngBase64: pngDataUrl
-            })
-          )
-          .then((res) => {
-            if (plateBannerSeqRef.current !== snapSeq) return;
-            setPlateBanner({
-              phase: 'saved',
-              label: `GENESIS FORECAST · ${epochLbl}`,
-              customSavedMessage: res?.fileName
-                ? `✓ FORECAST PLATE EXPORTED → Pictures\\CEPHEUS\\${res.fileName}`
-                : `✓ FORECAST PLATE EXPORTED → Pictures\\CEPHEUS`
-            });
-            scheduleClearPlateBanner(3200, snapSeq);
-          })
-          .catch(() => {
-            if (plateBannerSeqRef.current !== snapSeq) return;
-            scheduleClearPlateBanner(900, snapSeq);
+
+        // Ensure Genesis 3D overlay exists for the hero orbital shot
+        if (!genesisRig) {
+          genesisRigForecast = activeFc;
+          genesisRig = buildGenesisOverlayRig(activeFc, animatedByBodyId, scaleMode, {
+            hideNurseryMarkers: proj.isFuture
           });
+          scene.add(genesisRig.group);
+        }
+
+        // Save live camera, floating-origin target, renderer size & HUD helper visibility state
+        const savedCamPos = camera.position.clone();
+        const savedCamQuat = camera.quaternion.clone();
+        const savedCamFov = camera.fov;
+        const savedCamAspect = camera.aspect;
+        const savedCamNear = camera.near;
+        const savedCamFar = camera.far;
+        const savedCamTarget = camRef.current.target.clone();
+        const savedPixelRatio = renderer.getPixelRatio();
+        const savedSize = renderer.getSize(new THREE.Vector2());
+        const savedGenesisVis = genesisRig.group.visible;
+        const savedGridVis = grid.visible;
+        const savedSelRingVis = selRing.visible;
+        const savedTargetLockVis = targetLockRing.visible;
+        const savedOriginShipVis = originShipRing.visible;
+        const savedTransitLineVis = transitLine.visible;
+        const savedTransitShipVis = transitShip.visible;
+        const savedDssRouteVis = dssRouteLine.visible;
+        const hiddenPlateObjs: Array<{ obj: THREE.Object3D; prev: boolean }> = [];
+
+        // Hide Goldilocks bands & giant camera-scaled 1:1 star crosshair beacons (eliminates white washout!)
+        scene.traverse((obj) => {
+          if (obj.userData?.isGoldilocksBand && obj.visible) {
+            hiddenPlateObjs.push({ obj, prev: true });
+            obj.visible = false;
+          }
+        });
+        for (const bc of oneToOneBeacons) {
+          if (bc.sprite.visible) {
+            hiddenPlateObjs.push({ obj: bc.sprite, prev: true });
+            bc.sprite.visible = false;
+          }
+        }
+        grid.visible = false;
+        selRing.visible = false;
+        targetLockRing.visible = false;
+        originShipRing.visible = false;
+        transitLine.visible = false;
+        transitShip.visible = false;
+        dssRouteLine.visible = false;
+
+        let plateCanvas: HTMLCanvasElement | null = null;
+        try {
+          genesisRig.group.visible = true;
+          scene.updateMatrixWorld();
+          genesisRig.update(realClockSec);
+
+          const hostHandle =
+            animatedByBodyId.get(activeFc.hostBodyId) ??
+            (activeFc.primaryStar ? animatedByBodyId.get(activeFc.primaryStar.bodyId) : undefined) ??
+            animatedNodes[0];
+
+          const hostPos = new THREE.Vector3();
+          if (hostHandle) hostHandle.pivot.getWorldPosition(hostPos);
+          const hostVisualR = hostHandle ? Math.max(0.25, hostHandle.node.visualRadius) : 1.0;
+
+          // Compute crisp hero framing radius around active genesis zones & spawned/inner worlds
+          let heroRadius = hostVisualR * 6.0;
+          const mapAu = hostHandle ? createStarAuMapper(hostHandle.node, scaleMode) : null;
+
+          if (mapAu) {
+            if (!activeFc.thermo.isNonLuminousHost && activeFc.thermo.waterSnowLineAu > 0) {
+              const sR = mapAu(activeFc.thermo.waterSnowLineAu);
+              if (Number.isFinite(sR) && sR < hostVisualR * 350) {
+                heroRadius = Math.max(heroRadius, sR * 1.12);
+              }
+            }
+            if (activeFc.binaryStability) {
+              const bR = mapAu(activeFc.binaryStability.criticalRadiusAu);
+              if (Number.isFinite(bR) && bR < hostVisualR * 350) {
+                heroRadius = Math.max(heroRadius, bR * 1.22);
+              }
+            }
+            if (!proj.isFuture && !baseFc.gapAnalysisLocked) {
+              for (const c of baseFc.planetaryCandidates) {
+                const cR = mapAu(c.zoneOuterAu);
+                if (Number.isFinite(cR) && cR < hostVisualR * 400) {
+                  heroRadius = Math.max(heroRadius, cR * 1.15);
+                }
+              }
+            }
+          }
+
+          // Include live positions of spawned synthetic planets & innermost real planets around host
+          const synthPlanetHandles = animatedNodes.filter(
+            (an) => an.node.body.bodyId <= -1001 && an.node.body.bodyId >= -1999
+          );
+          const hostChildPlanetHandles = animatedNodes
+            .filter(
+              (an) =>
+                an.node.body.category === 'Planet' &&
+                an.node.body.parentBodyId === (hostHandle?.node.body.bodyId ?? -99999)
+            )
+            .sort((a, b) => a.node.aDisplay - b.node.aDisplay)
+            .slice(0, 4);
+
+          const tmpP = new THREE.Vector3();
+          for (const h of [...synthPlanetHandles, ...hostChildPlanetHandles]) {
+            h.pivot.getWorldPosition(tmpP);
+            const d = tmpP.distanceTo(hostPos);
+            if (Number.isFinite(d) && d > 0 && d < hostVisualR * 450) {
+              heroRadius = Math.max(heroRadius, d * 1.15);
+            }
+          }
+
+          // Render Hero Orbital Frame at exact left-viewport aspect ratio (1364x942 -> 1.45:1)
+          // with 64-bit floating origin centered cleanly on hostPos!
+          const heroW = 1440;
+          const heroH = 990;
+          renderer.setPixelRatio(1);
+          renderer.setSize(heroW, heroH, false);
+          camRef.current.target.copy(hostPos);
+
+          const pitch = 0.70;
+          const yaw = 0.46;
+          const heroDist = Math.max(hostVisualR * 6.5, heroRadius * 2.05);
+          camera.fov = 40;
+          camera.aspect = heroW / heroH;
+          camera.near = Math.max(0.01, heroDist * 0.001);
+          camera.far = Math.max(250_000, heroDist * 30);
+          camera.updateProjectionMatrix();
+          camera.position.set(
+            hostPos.x + Math.cos(pitch) * Math.sin(yaw) * heroDist,
+            hostPos.y + Math.sin(pitch) * heroDist,
+            hostPos.z + Math.cos(pitch) * Math.cos(yaw) * heroDist
+          );
+          camera.lookAt(hostPos);
+          camera.updateMatrixWorld(true);
+
+          if (showAstroInteractionsRef.current && detectedInteractions.length > 0) {
+            interactionRig.update(
+              realClockSec,
+              camera.position,
+              getInteractionBodyWorldPos,
+              getInteractionBodyVisualRadius,
+              getInteractionOrbitalFrame
+            );
+          }
+          renderSceneWithLensing();
+
+          // Snapshot hero frame into offscreen canvas
+          const mainFrameCanvas = document.createElement('canvas');
+          mainFrameCanvas.width = heroW;
+          mainFrameCanvas.height = heroH;
+          mainFrameCanvas.getContext('2d')!.drawImage(renderer.domElement, 0, 0);
+
+          // Project real 3D anchors from this exact hero camera into [0..1] normalized coordinates
+          const projectWorld = (wPos: THREE.Vector3): { nx: number; ny: number } | null => {
+            const p = wPos.clone().project(camera);
+            if (p.z < -1 || p.z > 1) return null;
+            return { nx: p.x * 0.5 + 0.5, ny: -p.y * 0.5 + 0.5 };
+          };
+
+          const anchors: GenesisPlateCalloutAnchor[] = [];
+          const rigAnchors = genesisRig.getLabelAnchors();
+
+          if (proj.isFuture) {
+            for (const sh of synthPlanetHandles.slice(0, 2)) {
+              sh.pivot.getWorldPosition(tmpP);
+              const pr = projectWorld(tmpP);
+              if (!pr) continue;
+              const meta = proj.metaByBodyId[sh.node.body.bodyId];
+              anchors.push({
+                id: `synth_${sh.node.body.bodyId}`,
+                title: sh.node.body.displaySuffix || sh.node.body.name,
+                subtitle: `${meta?.badge ?? 'SYNTHETIC'} · ${((sh.node.body.semiMajorAxis ?? 0) / AU_METERS).toFixed(2)} AU`,
+                accentHex: '#34d399',
+                nx: pr.nx,
+                ny: pr.ny
+              });
+            }
+            if (hostHandle) {
+              const pr = projectWorld(hostPos);
+              const hostMeta = proj.metaByBodyId[hostHandle.node.body.bodyId];
+              if (pr && hostMeta) {
+                anchors.push({
+                  id: 'evolved_host',
+                  title: hostMeta.badge,
+                  subtitle: `${hostHandle.node.body.name} · ${hostHandle.node.body.subType ?? ''}`,
+                  accentHex: '#fbbf24',
+                  nx: pr.nx,
+                  ny: pr.ny
+                });
+              }
+            }
+          } else {
+            const snowA = rigAnchors.find((a) => a.id === 'genesis_snowline');
+            if (snowA) {
+              const pr = projectWorld(snowA.worldPos);
+              if (pr) {
+                anchors.push({
+                  id: 'snow',
+                  title: 'FROST / SNOW LINE',
+                  subtitle: `H₂O ~170 K · ${activeFc.thermo.waterSnowLineAu.toFixed(2)} AU`,
+                  accentHex: '#fbbf24',
+                  nx: pr.nx,
+                  ny: pr.ny
+                });
+              }
+            }
+            const binA = rigAnchors.find((a) => a.id === 'genesis_hw_crit');
+            if (binA && activeFc.binaryStability) {
+              const pr = projectWorld(binA.worldPos);
+              if (pr) {
+                anchors.push({
+                  id: 'binary_cav',
+                  title: activeFc.binaryStability.mode === 'P_TYPE_CIRCUMBINARY' ? 'CIRCUMBINARY CAVITY' : 'S-TYPE TRUNCATION',
+                  subtitle: `Holman–Wiegert r_crit = ${activeFc.binaryStability.criticalRadiusAu.toFixed(2)} AU`,
+                  accentHex: '#fb7185',
+                  nx: pr.nx,
+                  ny: pr.ny
+                });
+              }
+            }
+            for (const cand of baseFc.planetaryCandidates.slice(0, 2)) {
+              const ca = rigAnchors.find((a) => a.id === `genesis_cand_${cand.id}`);
+              if (!ca) continue;
+              const pr = projectWorld(ca.worldPos);
+              if (pr) {
+                anchors.push({
+                  id: cand.id,
+                  title: cand.kind === 'belt_assembly' ? 'SILICATE EMBRYO BELT' : 'UNFILLED HILL-STABILITY GAP',
+                  subtitle: `${cand.label} · ${cand.predictedOrbitAu < 0.05 ? cand.predictedOrbitAu.toFixed(4) : cand.predictedOrbitAu.toFixed(2)} AU`,
+                  accentHex: cand.kind === 'belt_assembly' ? '#fde68a' : '#34d399',
+                  nx: pr.nx,
+                  ny: pr.ny
+                });
+              }
+            }
+          }
+
+          if (proj.isFuture && anchors.length < 4) {
+            const snowA = rigAnchors.find((a) => a.id === 'genesis_snowline');
+            if (snowA) {
+              const pr = projectWorld(snowA.worldPos);
+              if (pr) {
+                anchors.push({
+                  id: 'future_snow',
+                  title: 'SHIFTED H₂O SNOW LINE',
+                  subtitle: `~170 K · ${activeFc.thermo.waterSnowLineAu.toFixed(2)} AU`,
+                  accentHex: '#fbbf24',
+                  nx: pr.nx,
+                  ny: pr.ny
+                });
+              }
+            }
+          }
+
+          // Synchronous 1:1 Telephoto Magnified Inset Window (64-bit floating origin centered DEAD-ON target!)
+          let inset: GenesisPlateInset | null = null;
+          let insetHandle: (typeof animatedNodes)[number] | undefined;
+          let insetTitle = '';
+          let insetSubtitle = '';
+          let insetAccent = '#38bdf8';
+          let insetKeepGenesisRig = false;
+          let insetDistMult = 3.8;
+
+          if (proj.isFuture && synthPlanetHandles.length > 0) {
+            insetHandle = synthPlanetHandles[0];
+            const b = insetHandle.node.body;
+            const meta = proj.metaByBodyId[b.bodyId];
+            insetTitle = `MAGNIFIED // ${b.displaySuffix || 'GENESIS WORLD'}`;
+            insetSubtitle = `${meta?.badge ?? 'SYNTHETIC'} · ~${b.mass ?? 0} M⊕ · ${Math.round(b.surfaceTemperature ?? 0)} K`;
+            insetAccent = '#34d399';
+            insetDistMult = 4.0;
+          } else if (proj.isFuture && animatedNodes.some((an) => an.node.body.bodyId <= -2001)) {
+            insetHandle = animatedNodes.find((an) => an.node.body.bodyId <= -2001);
+            if (insetHandle) {
+              insetTitle = `MAGNIFIED // ${insetHandle.node.body.displaySuffix || 'ROCHE MOONLET'}`;
+              insetSubtitle = `Crida–Charnoz Outer Moonlet · R~${Math.round((insetHandle.node.body.radius ?? 0) / 1000)} km`;
+              insetAccent = '#e879f9';
+              insetDistMult = 3.8;
+            }
+          } else if (baseFc.rocheMoonCandidates.length > 0) {
+            const topRc = baseFc.rocheMoonCandidates[0];
+            insetHandle = animatedByBodyId.get(topRc.hostBodyId);
+            if (insetHandle) {
+              insetTitle = 'ROCHE-EDGE MOON SPAWNING';
+              insetSubtitle = `${topRc.hostName} · ${topRc.rocheRatio?.toFixed(2)}× d_R (Crida–Charnoz)`;
+              insetAccent = '#e879f9';
+              insetKeepGenesisRig = true;
+              insetDistMult = 6.0;
+            }
+          } else if (hostHandle) {
+            insetHandle = hostHandle;
+            const hostMeta = proj.isFuture ? proj.metaByBodyId[hostHandle.node.body.bodyId] : undefined;
+            insetTitle = hostMeta ? `MAGNIFIED // ${hostMeta.badge}` : `MAGNIFIED // ${hostHandle.node.body.displaySuffix || 'HOST STAR'}`;
+            insetSubtitle = `${hostHandle.node.body.subType ?? 'Star'} · ${(hostHandle.node.body.mass ?? 0).toFixed(2)} M☉ · ${Math.round(hostHandle.node.body.surfaceTemperature ?? 0).toLocaleString()} K`;
+            insetAccent = proj.isFuture ? '#38bdf8' : '#fbbf24';
+            insetDistMult = 4.6;
+          }
+
+          if (insetHandle) {
+            const targetPos = new THREE.Vector3();
+            insetHandle.pivot.getWorldPosition(targetPos);
+            const targetProj = projectWorld(targetPos);
+            const tVisR = Math.max(0.05, insetHandle.node.visualRadius);
+            const insetDist = Math.max(tVisR * insetDistMult, 0.22);
+
+            // Re-anchor 64-bit floating origin & native 640×380 inset aspect ratio directly onto targetPos!
+            const inW = 640;
+            const inH = 380;
+            renderer.setSize(inW, inH, false);
+            camRef.current.target.copy(targetPos);
+
+            const toHost = hostPos.clone().sub(targetPos);
+            if (toHost.lengthSq() < 1e-4) toHost.set(0.8, 0.25, 0.8);
+            toHost.normalize();
+            const side = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), toHost);
+            if (side.lengthSq() < 1e-4) side.set(1, 0, 0);
+            side.normalize();
+            const insetCamPos = targetPos
+              .clone()
+              .addScaledVector(toHost, insetDist * 0.62)
+              .addScaledVector(side, insetDist * 0.68)
+              .add(new THREE.Vector3(0, insetDist * 0.32, 0));
+
+            genesisRig.group.visible = insetKeepGenesisRig;
+            camera.fov = 34;
+            camera.aspect = inW / inH;
+            camera.near = Math.max(0.0005, insetDist * 0.01);
+            camera.far = Math.max(100_000, insetDist * 500);
+            camera.updateProjectionMatrix();
+            camera.position.copy(insetCamPos);
+            camera.lookAt(targetPos);
+            camera.updateMatrixWorld(true);
+
+            if (showAstroInteractionsRef.current && detectedInteractions.length > 0) {
+              interactionRig.update(
+                realClockSec,
+                camera.position,
+                getInteractionBodyWorldPos,
+                getInteractionBodyVisualRadius,
+                getInteractionOrbitalFrame
+              );
+            }
+            renderSceneWithLensing();
+
+            const insetCanvas = document.createElement('canvas');
+            insetCanvas.width = inW;
+            insetCanvas.height = inH;
+            insetCanvas.getContext('2d')!.drawImage(renderer.domElement, 0, 0);
+
+            const zoomVal = Math.max(1.5, heroDist / Math.max(0.05, insetDist));
+            inset = {
+              canvas: insetCanvas,
+              title: insetTitle,
+              subtitle: insetSubtitle,
+              zoomLabel: zoomVal >= 100 ? `${Math.round(zoomVal)}× ZOOM` : `${zoomVal.toFixed(1)}× ZOOM`,
+              accentHex: insetAccent,
+              targetNx: targetProj?.nx ?? 0.5,
+              targetNy: targetProj?.ny ?? 0.5
+            };
+          }
+
+          plateCanvas = compositeGenesisForecastPlateCanvas(mainFrameCanvas, {
+            systemName: systemDisplayName || systemName || 'UNKNOWN SYSTEM',
+            commanderName,
+            shipName,
+            forecast: baseFc,
+            projection: proj,
+            anchors,
+            inset,
+            width: dims.width,
+            height: dims.height
+          });
+        } finally {
+          // Restore exact live renderer size, 64-bit floating origin, camera & HUD helpers on the same tick!
+          renderer.setPixelRatio(savedPixelRatio);
+          renderer.setSize(savedSize.x, savedSize.y, false);
+          camRef.current.target.copy(savedCamTarget);
+          camera.position.copy(savedCamPos);
+          camera.quaternion.copy(savedCamQuat);
+          camera.fov = savedCamFov;
+          camera.aspect = savedCamAspect;
+          camera.near = savedCamNear;
+          camera.far = savedCamFar;
+          camera.updateProjectionMatrix();
+          camera.updateMatrixWorld(true);
+          genesisRig.group.visible = savedGenesisVis;
+          grid.visible = savedGridVis;
+          selRing.visible = savedSelRingVis;
+          targetLockRing.visible = savedTargetLockVis;
+          originShipRing.visible = savedOriginShipVis;
+          transitLine.visible = savedTransitLineVis;
+          transitShip.visible = savedTransitShipVis;
+          dssRouteLine.visible = savedDssRouteVis;
+          for (const item of hiddenPlateObjs) {
+            item.obj.visible = item.prev;
+          }
+          renderSceneWithLensing();
+        }
+
+        if (plateCanvas) {
+          const epochLbl =
+            proj.isFuture
+              ? proj.epochDeltaMY >= 1000
+                ? `+${(proj.epochDeltaMY / 1000).toFixed(2)} GY`
+                : `+${Math.round(proj.epochDeltaMY)} MY`
+              : 'PRESENT FORECAST';
+          const snapSeq = ++plateBannerSeqRef.current;
+          clearPlateBannerTimer();
+          setPlateBanner({ phase: 'flash', label: `GENESIS FORECAST · ${epochLbl}` });
+          void canvasToPngDataUrlAsync(plateCanvas)
+            .then((pngDataUrl) =>
+              api.exportSnapshotToPictures({
+                systemName: systemDisplayName || systemName || 'UNKNOWN',
+                bodyName: `GENESIS_${epochLbl.replace(/[^A-Za-z0-9]+/g, '_')}`,
+                headline: `THEORETICAL GENESIS FORECAST · ${epochLbl}`,
+                imagePngBase64: pngDataUrl
+              })
+            )
+            .then((res) => {
+              if (plateBannerSeqRef.current !== snapSeq) return;
+              setPlateBanner({
+                phase: 'saved',
+                label: `GENESIS FORECAST · ${epochLbl}`,
+                customSavedMessage: res?.fileName
+                  ? `✓ FORECAST PLATE EXPORTED → Pictures\\CEPHEUS\\${res.fileName}`
+                  : `✓ FORECAST PLATE EXPORTED → Pictures\\CEPHEUS`
+              });
+              scheduleClearPlateBanner(3200, snapSeq);
+            })
+            .catch(() => {
+              if (plateBannerSeqRef.current !== snapSeq) return;
+              scheduleClearPlateBanner(900, snapSeq);
+            });
+        }
       }
     };
 
