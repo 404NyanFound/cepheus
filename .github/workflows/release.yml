@@ -81,9 +81,10 @@ jobs:
             -p:DebugSymbols=false `
             -o $stage
 
-          # Include top-level documentation for end users
+          # Include top-level documentation & license for end users
           Copy-Item README.md $stage/README.md
           Copy-Item SETUP.md $stage/SETUP.md
+          Copy-Item LICENSE $stage/LICENSE
 
           # Sanity check: ensure no user databases or third-party ship mesh binaries exist in package
           $forbidden = Get-ChildItem -Path $stage -Recurse -Include *.db,*.sqlite,*.stl,*.glb,*.obj

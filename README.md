@@ -12,6 +12,7 @@
 <p align="center">
   <a href="https://github.com/404NyanFound/cepheus/actions/workflows/ci.yml"><img src="https://github.com/404NyanFound/cepheus/actions/workflows/ci.yml/badge.svg" alt="CI Build" /></a>
   <a href="https://github.com/404NyanFound/cepheus/releases"><img src="https://img.shields.io/github/v/release/404NyanFound/cepheus?label=download&color=34d399" alt="Latest Release" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-38bdf8" alt="MIT License" /></a>
 </p>
 
 <p align="center">
