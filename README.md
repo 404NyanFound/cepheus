@@ -1,12 +1,36 @@
-# C.E.P.H.E.U.S. — Galactic Cartography & Astrophysics Terminal
+<p align="center">
+  <img src="assets/cepheus-icon-512.png" alt="C.E.P.H.E.U.S. Emblem" width="132" />
+</p>
 
-> **Cartographic Exploration, Planetary Hierarchy & Exoplanet Utility Suite**  
-> **Project Lead & Calibration:** CMDR `404NyanFound`  
-> **Stack:** `.NET 11` · `SQLite (WAL)` · `ASP.NET Core + SignalR` · `WinForms WebView2` · `React + TypeScript + Three.js + GLSL`
+<h1 align="center">C.E.P.H.E.U.S.</h1>
+
+<p align="center">
+  <strong>Cartographic Exploration, Planetary Hierarchy &amp; Exoplanet Utility Suite</strong><br/>
+  <em>Live 3D Galactic Cartography &amp; Real-Time Astrophysics Terminal for Elite Dangerous: Odyssey</em>
+</p>
+
+<p align="center">
+  <strong>Project Lead &amp; Calibration:</strong> CMDR <code>404NyanFound</code> &nbsp;·&nbsp;
+  <strong>Stack:</strong> <code>.NET 11</code> · <code>SQLite (WAL)</code> · <code>ASP.NET Core + SignalR</code> · <code>WinForms WebView2</code> · <code>React + TypeScript + Three.js + GLSL</code>
+</p>
+
+---
 
 **C.E.P.H.E.U.S.** is a live, broadcast-ready **3D Galactic Cartography & Real-Time Astrophysics Terminal** built for *Elite Dangerous: Odyssey*. Everything displayed on screen is rendered live from real commander `Journal.*.log` files, `Status.json` / `Cargo.json` / `NavRoute.json`, **Spansh** full-ephemeris telemetry, **EDDN**, and **EDSM** — *not* game capture.
 
 > Looking to build, run, or add custom 3D ship hull models? See **[SETUP.md](SETUP.md)**.
+
+---
+
+## Visual Showcase
+
+| Multi-Inset Phenomenon Blueprint (`FOETT CL-Y G8 A + B`) | 4-Tab Mission Control Dock & Roche-Edge Moon Spawning |
+| :---: | :---: |
+| ![Multi-Inset Phenomenon Plate](assets/showcase/plate-multi-inset-phenomena.jpg)<br/><sub>5 co-located astrophysical phenomena in one pass with dual 1:1 telephoto insets (Black Hole Einstein Lensing + Herbig Proto-Disk &amp; Superflare CME).</sub> | ![Live 3D Orrery & 4-Tab Dock](assets/showcase/terminal-orrery-roche.jpg)<br/><sub>Edge-to-edge 3D Orrery with 4-tab right sidebar (`DOSSIER · SURVEY · ASTRO · GENESIS`) and co-planar Crida–Charnoz Roche-edge halo on tilted planetary rings.</sub> |
+
+| Planetary Genesis Forecast Blueprint (`NOW`) | Future Epoch Synthetic Projection (`+100 MY`) |
+| :---: | :---: |
+| ![Planetary Genesis Forecast Plate](assets/showcase/plate-genesis-present.jpg)<br/><sub>Auto-framed 2 MY Herbig Ae/Be nursery (`Ellaisms EB-X f1-71`): Frost/Snow Line, Hill-stability gaps, 109× zoomed host inset, 4-node Fate Timeline &amp; Confidence Rating.</sub> | ![Future Epoch +100 MY Plate](assets/showcase/plate-genesis-future-100my.jpg)<br/><sub>Non-destructive `+100 MY` simulation: host star ignites onto B-type Main Sequence with a Be decretion disk while newborn `✦ GENESIS-2` (1857× zoom) sprouts a live photoevaporating comet tail.</sub> |
 
 ---
 
