@@ -1,0 +1,51 @@
+{
+  "_readme": "Drop any .glb, .gltf, or .stl ship models into this folder (e.g. type10.glb, type10.stl, mandalay.glb, anaconda.stl, krait_phantom.glb). C.E.P.H.E.U.S. auto-detects your active ship from Elite Dangerous Loadout logs and loads its matching 3D hull automatically! Use rotDeg [rx, ry, rz] to align nose -> +Z and dorsal top -> +Y.",
+  "ships": {
+    "type9_military": {
+      "file": "type10.stl",
+      "rotDeg": [-90, 0, 0],
+      "scale": 1.0,
+      "color": "#454f60",
+      "thrusters": [
+        [-0.6931, 0.0016, -0.5090],
+        [-0.5665, 0.0016, -0.5090],
+        [-0.4159, 0.0148, -0.7677],
+        [-0.2829, 0.0148, -0.7677],
+        [0.2821, 0.0148, -0.7677],
+        [0.4150, 0.0148, -0.7677],
+        [0.5654, 0.0024, -0.5090],
+        [0.6919, 0.0024, -0.5090]
+      ]
+    },
+    "mandalay": {
+      "file": "mandalay.glb",
+      "rotDeg": [0, 0, 0],
+      "scale": 1.0,
+      "color": "#4b5563"
+    },
+    "anaconda": {
+      "file": "anaconda.glb",
+      "rotDeg": [0, 0, 0],
+      "scale": 1.0,
+      "color": "#4b5563"
+    },
+    "krait_light": {
+      "file": "krait_phantom.glb",
+      "rotDeg": [0, 0, 0],
+      "scale": 1.0,
+      "color": "#4b5563"
+    },
+    "asp": {
+      "file": "asp_explorer.glb",
+      "rotDeg": [0, 0, 0],
+      "scale": 1.0,
+      "color": "#4b5563"
+    },
+    "diamondbackxl": {
+      "file": "dbx.glb",
+      "rotDeg": [0, 0, 0],
+      "scale": 1.0,
+      "color": "#4b5563"
+    }
+  }
+}

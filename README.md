@@ -1,0 +1,70 @@
+# C.E.P.H.E.U.S. — Galactic Cartography & Astrophysics Terminal
+
+> **Cartographic Exploration, Planetary Hierarchy & Exoplanet Utility Suite**  
+> **Project Lead & Calibration:** CMDR `404NyanFound`  
+> **Stack:** `.NET 11` · `SQLite (WAL)` · `ASP.NET Core + SignalR` · `WinForms WebView2` · `React + TypeScript + Three.js + GLSL`
+
+**C.E.P.H.E.U.S.** is a live, broadcast-ready **3D Galactic Cartography & Real-Time Astrophysics Terminal** built for *Elite Dangerous: Odyssey*. Everything displayed on screen is rendered live from real commander `Journal.*.log` files, `Status.json` / `Cargo.json` / `NavRoute.json`, **Spansh** full-ephemeris telemetry, **EDDN**, and **EDSM** — *not* game capture.
+
+> Looking to build, run, or add custom 3D ship hull models? See **[SETUP.md](SETUP.md)**.
+
+---
+
+## Core Capabilities
+
+### 1. 3D Volumetric Milky Way & Deep-Space Sector Radar
+* **Gaia DR3 Barred-Spiral Galaxy:** Volumetric starfields, dust lanes, Sagittarius A* core glow, expedition jump trail, animated `NavRoute.json` course plotting, and 3D **Flight Recorder Expedition Replay**.
+* **1,000 Ly Spansh Sector Radar & 3D Exploration Density Highways:** Streams nearby discovered systems (up to 500 per query around your ship or any archived system) and renders volumetric 3D exploration density tunnels showing real commander traffic corridors.
+* **Visited vs. Unvisited & Coords Lock Tracking:** Instant EDSM status checks, coordinate lock state, and Notable Stellar Phenomena markers.
+
+### 2. 64-Bit Floating-Origin 3D System Orrery & Astrophysics Engine
+* **Three Scale Modes:** `LOG-KEPLER`, `TRUE AU`, and **64-bit Camera-Relative Floating-Origin `TRUE 1:1`** (`1 unit = 100,000 km`) eliminating GPU Float32 precision jitter even on 12 km neutron stars and black holes thousands of AU from the barycenter.
+* **Exact Keplerian Mechanics & Real-Time Eclipses:** Nested barycenter hierarchies, live orbital time-warp (`Pause`, `1x Live`, `10kx`, `100kx`, `1Mx`, `10Mx`), exact **48-hour Eclipse Predictor**, and real-time umbral/penumbral moon & ring shadows.
+* **30 Dynamic Astrophysical Phenomena (IRL & Theoretical):** All 30 regimes scale dynamically from real body telemetry (mass, radius, Eggleton Roche fill, spin period, luminosity, age, eccentricity):
+  * *Compact & Relativistic:* Roche-Lobe Microquasars & Accretion Disks (`L₁` plasma streams + synchrotron jets), Kerr Ergospheres, Schwarzschild/Kerr Einstein Lensing Rings, Binary GW Inspirals (Peters 1964), Pulsar Wind Nebulae, Magnetar Twisted Flux Loops, Spider Pulsars (Black Widow / Redback), Thorne–Żytkow Object candidates.
+  * *Stellar & Binary:* W UMa Contact Binaries, Tidal Teardrops (von Zeipel gravity darkening), Colliding-Wind Shocks & Wolf–Rayet Pinwheels, Wind-Fed X-Ray Binaries, Wolf–Rayet / LBV Bipolar Nebulae, AGB Carbon Dust Shells, Circumbinary ("Tatooine") Disks, Common-Envelope Spirals, Be / Herbig Ae/Be Decretion Disks, Thermally Calibrated Superflare CME Arches, Periastron Heartbeat Binaries.
+  * *Planetary & Moon:* Magnetospheric Bow Shocks, Curved Thermospheric Polar Aurorae, 3D Corrugated Cassini Shepherd Ring Bending Waves, Volcanic & Cryovolcanic Plasma Tori (Io/Enceladus), Supersonic Cryo-Geyser Plumes, Magnetic Star–Planet Interaction (SPI) Bridges, Evaporating Hot Jupiters, Super-Rotating Hot-Jupiter Eastward Hotspot Shifts, Tidally Locked Eyeball Ocean Worlds, Roche-Limit Disintegrating Worlds, and L4/L5 Trojan Swarms.
+* **Procedural 4K Planets, CIE 1931 Atmospheres & Dual-Scale HDR Bloom:** Off-thread Web Worker texture baking, Sudarsky Class I–V gas giants, supercritical steam/ammonia regimes, Rayleigh/Mie atmospheric scattering, and selective HalfFloat HDR optical bloom.
+
+### 3. Scientific Telemetry Plates & Hybrid Storage Pipeline
+* **Multi-Inset Option B Engineering Blueprints:** When 2+ phenomena share a spot, C.E.P.H.E.U.S. automatically captures up to 2 synchronous **telephoto 1:1 zoomed inset windows** (with exact zoom ratios, dashed JWST-style zoom brackets, and hollow non-occluding optical reticles) in a single render pass.
+* **Smart Hybrid Storage:** Stores compact **`640×360` WebP thumbnails (~25 KB)** locally in `%LocalAppData%\EdGPS\Snapshots` for fast Atlas browsing, uploads **full-resolution lossless PNGs** directly from RAM to Discord webhooks and the Stream View FIFO showcase (auto-discarded from RAM after display), and supports one-click on-demand **`EXPORT PNG → Pictures\CEPHEUS\`** at full `1080p / 2K / 4K`.
+
+### 4. Exploration Atlas, Archive Simulator & Ship Diagnostics
+* **Cartographic Archive Simulator:** Query your full local SQLite archive by star class, world type, rings, hotspots, volcanism, or bio/geo signals — or look up and simulate *any* unvisited system in the galaxy via **Spansh full-ephemeris** and **EDSM**.
+* **1:1 True-Scale Body Lineup:** Interactive proportional radius comparison alongside Sol, Jupiter, and Earth benchmarks.
+* **Exploration Atlas:** Unsold Universal Cartographics risk ledger, Personal Galactic Records Hall of Fame, deep-space Synthesis Readiness tracker, Expeditions & Mission Waypoint Queue, and Telemetry Plate Gallery.
+* **Ship Systems & 3D Hull Showcase:** Live `Status.json`, `Loadout`, fuel, heat, cargo, and pluggable 3D ship hull showcase (falls back cleanly to a procedural explorer hull when no custom `.stl`/`.glb` model is installed).
+
+### 5. Broadcast, OBS Stream View, Twitch Bot & Discord
+* **Dedicated OBS Stream View (`?stream=1`):** Cockpit porthole framing, Broadcast Stinger transitions, Auto-Director camera framing, full-screen ephemeral PNG Telemetry Plate FIFO showcase, and automatic 60 FPS stream lock.
+* **Interactive Twitch Chat Bot (TLS IRC):** Zero-cooldown **Turn-Taking Control Queue** (`!turn`, `!done`, `!leave`), 30+ live view/camera/search/science commands (`!galaxy`, `!orrery`, `!lineup`, `!archive`, `!search`, `!body`, `!1:1`, `!hz`, `!astro`, `!warp`, `!science`, `!suggest`, etc.), automatic OAuth token rotation, and ready-to-paste Twitch About panel copy in [`assets/twitch-panels/`](assets/twitch-panels/twitch-panel-descriptions.md).
+* **Discord Rich Presence & Webhooks:** Live system/ship Rich Presence plus automatic or manual full-resolution PNG Telemetry Plate posting.
+* **Multi-Tier Smart Auto-FPS:** Desktop ladder (`165 / 120 / 60 / 30` with optional Auto-Idle GPU downshift) + live FPS & VRAM telemetry bar.
+
+---
+
+## Scientific Fidelity & Disclaimer
+
+* **Orbits, Barycenters & Eclipses (~99%):** Exact 3D Keplerian ephemerides and real-time umbra/penumbra shadow geometry.
+* **Astrophysical Phenomena (~99%):** 30 IRL-observed and peer-reviewed theoretical regimes driven directly by Stellar Forge parameters.
+* **Atmospheres, Stars & 3D Rings (~96%):** CIE 1931 spectral scattering, Sudarsky giant models, calibrated O–Y/exotic photospheres, and 3D Cassini ring waves.
+* **3D Milky Way (~90%):** Gaia DR3 barred-spiral geometry + live Spansh 1,000 Ly radar & exploration density highways.
+* *Note:* Planetary surface terrain is procedurally synthesized from scan composition/temperature/volcanism data, and *Elite Dangerous* does not export planetary prime meridian epoch ($W_0$), so surface markings and exact cloud/continent rotation differ from in-game visuals.
+
+---
+
+## AI Development Disclosure
+
+In the spirit of transparency:
+
+* **Direction, Design, Testing & Calibration — CMDR `404NyanFound`:** Concept, feature ideation, UX/HUD layout feedback, live *Elite Dangerous* exploration testing, visual tuning, and in-game screenshot calibration.
+* **Code Generation, Shaders & Research — Google Antigravity (AI Assistant):** Application architecture, C#/.NET backend, React/TypeScript/Three.js frontend, GLSL shaders, refactoring, and astrophysics literature synthesis were generated iteratively with AI assistance under human review and live verification.
+
+All astrophysical models are based on published science where applicable, and synthetic/theoretical visualizations are clearly labeled in the UI and on generated Telemetry Plates.
+
+---
+
+## Documentation
+* **[SETUP.md](SETUP.md)** — Prerequisites, building from source, OBS Stream View setup, adding custom 3D ship models, and regenerating voice packs.
+* **[assets/twitch-panels/twitch-panel-descriptions.md](assets/twitch-panels/twitch-panel-descriptions.md)** — Ready-to-paste Twitch About panel Markdown and banners.

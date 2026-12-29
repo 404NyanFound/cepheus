@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>EdGps.Desktop</RootNamespace>
+    <AssemblyName>Cepheus</AssemblyName>
+    <Authors>404NyanFound</Authors>
+    <Product>C.E.P.H.E.U.S. | Galactic Cartography Terminal</Product>
+    <Version>2.0.0</Version>
+    <ApplicationIcon>cepheus.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3124.44" />
+    <ProjectReference Include="..\EdGps.Server\EdGps.Server.csproj" />
+    <Content Include="..\EdGps.Server\wwwroot\**\*" Link="wwwroot\%(RecursiveDir)%(Filename)%(Extension)">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+</Project>
