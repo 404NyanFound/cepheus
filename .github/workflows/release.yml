@@ -123,7 +123,7 @@ jobs:
           1. Download **``Cepheus-win-x64-$v.zip``** below and extract it anywhere on your PC.
           2. Double-click **``Cepheus.exe``** (Windows 10/11 with Edge WebView2 Runtime).
           3. Your *Elite Dangerous* journals are auto-detected at ``%USERPROFILE%\Saved Games\Frontier Developments\Elite Dangerous`` (editable in Settings).
-          4. Want custom 3D ship hull models (`.stl`/`.glb`) or OBS Stream View setup? See **``SETUP.md``** inside the ZIP!
+          4. Want custom 3D ship hull models (``.stl``/``.glb``) or OBS Stream View setup? See **``SETUP.md``** inside the ZIP!
 
           > Local SQLite archive & compact thumbnails are stored cleanly under ``%LocalAppData%\EdGPS\``; exported lossless PNG plates save to ``%USERPROFILE%\Pictures\CEPHEUS\``.
           "@

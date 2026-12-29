@@ -51,7 +51,7 @@ public sealed partial class CartographyDatabase
                 var currentFirstDisc = r.GetInt32(9) == 1;
                 r.Close();
 
-                var newFirstDisc = isOtherCommander ? false : currentFirstDisc;
+                var newFirstDisc = !isOtherCommander && currentFirstDisc;
                 var vals = BodyValueCalculator.Calculate(cat, sub, mass, terra, newFirstDisc, wasMapped && !firstMapped, isMapped, eff);
 
                 using var upd = conn.CreateCommand();
@@ -91,7 +91,7 @@ public sealed partial class CartographyDatabase
         await ExecuteWriteTransactionAsync((conn, tx) =>
         {
             var now = DateTime.UtcNow.ToString("O");
-            foreach (var it in items)
+            foreach (var (SystemName, SystemAddress, EdsmId, IsKnown, CoordsLocked, BodyCount, Discoverer) in items)
             {
                 using var cmd = conn.CreateCommand();
                 cmd.Transaction = tx;
@@ -109,13 +109,13 @@ public sealed partial class CartographyDatabase
                         EdsmFirstDiscoverer = COALESCE(excluded.EdsmFirstDiscoverer, EdsmCache.EdsmFirstDiscoverer),
                         CheckedAtUtc = excluded.CheckedAtUtc;
                     """;
-                cmd.Parameters.AddWithValue("$name", it.SystemName);
-                cmd.Parameters.AddWithValue("$addr", it.SystemAddress.HasValue ? it.SystemAddress.Value : DBNull.Value);
-                cmd.Parameters.AddWithValue("$edsmId", it.EdsmId.HasValue ? it.EdsmId.Value : DBNull.Value);
-                cmd.Parameters.AddWithValue("$known", it.IsKnown ? 1 : 0);
-                cmd.Parameters.AddWithValue("$locked", it.CoordsLocked.HasValue ? (it.CoordsLocked.Value ? 1 : 0) : DBNull.Value);
-                cmd.Parameters.AddWithValue("$bc", it.BodyCount.HasValue ? it.BodyCount.Value : DBNull.Value);
-                cmd.Parameters.AddWithValue("$disc", (object?)it.Discoverer ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$name", SystemName);
+                cmd.Parameters.AddWithValue("$addr", SystemAddress.HasValue ? SystemAddress.Value : DBNull.Value);
+                cmd.Parameters.AddWithValue("$edsmId", EdsmId.HasValue ? EdsmId.Value : DBNull.Value);
+                cmd.Parameters.AddWithValue("$known", IsKnown ? 1 : 0);
+                cmd.Parameters.AddWithValue("$locked", CoordsLocked.HasValue ? (CoordsLocked.Value ? 1 : 0) : DBNull.Value);
+                cmd.Parameters.AddWithValue("$bc", BodyCount.HasValue ? BodyCount.Value : DBNull.Value);
+                cmd.Parameters.AddWithValue("$disc", (object?)Discoverer ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$now", now);
                 cmd.ExecuteNonQuery();
             }

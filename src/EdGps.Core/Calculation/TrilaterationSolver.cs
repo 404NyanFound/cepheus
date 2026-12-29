@@ -105,7 +105,7 @@ public static class TrilaterationSolver
         return lastResult ?? new LocalTrilaterationSolveResult
         {
             LocalLockConfirmed = false,
-            SelectedAnchors = shuffled.Take(cap).ToList(),
+            SelectedAnchors = [.. shuffled.Take(cap)],
             ContinuousDriftLy = double.PositiveInfinity,
             SnappedGridDriftLy = double.PositiveInfinity,
             MatchingVoxelCount = 0,

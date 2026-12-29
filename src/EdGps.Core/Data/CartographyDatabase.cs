@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+
 using EdGps.Core.Calculation;
 using EdGps.Core.Formatting;
 using EdGps.Core.Models;
@@ -484,14 +486,14 @@ public sealed partial class CartographyDatabase : IDisposable
                 }
 
                 var touchedSystems = new HashSet<long>();
-                foreach (var gr in ghostRings)
+                foreach (var (GhostId, SysAddr, RingBodyId, Name, IsMapped) in ghostRings)
                 {
                     var ghostSigs = new List<BodySignalRecord>();
                     using (var qSig = conn.CreateCommand())
                     {
                         qSig.Transaction = txMig;
                         qSig.CommandText = "SELECT Source, SignalType, LocalizedName, Count FROM BodySignals WHERE BodyRowId = $gid;";
-                        qSig.Parameters.AddWithValue("$gid", gr.GhostId);
+                        qSig.Parameters.AddWithValue("$gid", GhostId);
                         using var sr = qSig.ExecuteReader();
                         while (sr.Read())
                         {
@@ -505,14 +507,14 @@ public sealed partial class CartographyDatabase : IDisposable
                         }
                     }
 
-                    RecordRingScanOrHotspots(conn, txMig, gr.SysAddr, gr.RingBodyId, gr.Name, gr.IsMapped || ghostSigs.Count > 0, ghostSigs);
+                    RecordRingScanOrHotspots(conn, txMig, SysAddr, RingBodyId, Name, IsMapped || ghostSigs.Count > 0, ghostSigs);
 
                     using var delGhost = conn.CreateCommand();
                     delGhost.Transaction = txMig;
                     delGhost.CommandText = "DELETE FROM Bodies WHERE Id = $gid;";
-                    delGhost.Parameters.AddWithValue("$gid", gr.GhostId);
+                    delGhost.Parameters.AddWithValue("$gid", GhostId);
                     delGhost.ExecuteNonQuery();
-                    touchedSystems.Add(gr.SysAddr);
+                    touchedSystems.Add(SysAddr);
                 }
 
                 foreach (var addr in touchedSystems)
@@ -1230,19 +1232,12 @@ public sealed partial class CartographyDatabase : IDisposable
     {
         if (string.IsNullOrWhiteSpace(bodyName)) return false;
         var trimmed = bodyName.Trim();
-        return System.Text.RegularExpressions.Regex.IsMatch(
-            trimmed,
-            @"\s+[A-Z]\s+Ring$",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return MyRegex.IsMatch(trimmed);
     }
 
     public static string StripRingSuffix(string ringBodyName)
     {
-        return System.Text.RegularExpressions.Regex.Replace(
-            ringBodyName.Trim(),
-            @"\s+[A-Z]\s+Ring$",
-            string.Empty,
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase).Trim();
+        return MyRegex1.Replace(ringBodyName.Trim(), string.Empty).Trim();
     }
 
     /// <summary>
@@ -1498,7 +1493,7 @@ public sealed partial class CartographyDatabase : IDisposable
         {
             var loaded = JsonSerializer.Deserialize<AppSettings>(json, JsonOpts) ?? new AppSettings();
             var defaults = new AudioSettings().EventModes;
-            loaded.Audio.EventModes ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            loaded.Audio.EventModes ??= [with(StringComparer.OrdinalIgnoreCase)];
             foreach (var kv in defaults)
             {
                 if (!loaded.Audio.EventModes.ContainsKey(kv.Key))
@@ -2351,4 +2346,10 @@ public sealed partial class CartographyDatabase : IDisposable
 
 
     public void Dispose() => _writeLock.Dispose();
+
+    [GeneratedRegex(@"\s+[A-Z]\s+Ring$", RegexOptions.IgnoreCase, "en-GB")]
+    private static partial Regex MyRegex { get; }
+
+    [GeneratedRegex(@"\s+[A-Z]\s+Ring$", RegexOptions.IgnoreCase, "en-GB")]
+    private static partial Regex MyRegex1 { get; }
 }

@@ -461,9 +461,9 @@ public sealed class TerminalServerHost : IAsyncDisposable
                 {
                     if (string.Equals(ctx.File.Name, "index.html", StringComparison.OrdinalIgnoreCase))
                     {
-                        ctx.Context.Response.Headers["Cache-Control"] = "no-cache, no-store, must-revalidate";
-                        ctx.Context.Response.Headers["Pragma"] = "no-cache";
-                        ctx.Context.Response.Headers["Expires"] = "0";
+                        ctx.Context.Response.Headers.CacheControl = "no-cache, no-store, must-revalidate";
+                        ctx.Context.Response.Headers.Pragma = "no-cache";
+                        ctx.Context.Response.Headers.Expires = "0";
                     }
                 }
             });
@@ -579,7 +579,7 @@ public sealed class TerminalServerHost : IAsyncDisposable
                 if (!eddnStarted)
                     eddn.Start();
             }
-        });
+        }, ct);
 
         return new TerminalServerHost(app, baseUrl, db, sync, edsm, spansh, eddn, twitch, discord);
     }
@@ -698,7 +698,7 @@ public sealed class TerminalServerHost : IAsyncDisposable
             if (detail is null) return Results.NotFound();
 
             // 1) Try Spansh first for full-ephemeris bodies, real barycenters, ring hotspots & signals (1 single call!)
-            var spanshRes = await spansh.SyncVisitedSystemAsync(systemAddress, detail.System.Name, onlyIfComplete: false);
+            var (Found, BodiesAddedOrUpgraded, IsComplete) = await spansh.SyncVisitedSystemAsync(systemAddress, detail.System.Name, onlyIfComplete: false);
             detail = db.GetSystemDetail(systemAddress, settings.UppercaseSuffixes) ?? detail;
 
             // 2) Check EDSM coordinate lock (if not yet Green) + fall back to EDSM bodies only if Spansh didn't complete it
@@ -706,9 +706,9 @@ public sealed class TerminalServerHost : IAsyncDisposable
             {
                 await edsm.LookupSystemsBatchAsync([detail.System.Name], skipAlreadyLocked: true);
             }
-            bool found = spanshRes.Found;
+            bool found = Found;
             bool isIncomplete = !detail.System.AllBodiesFound && (detail.System.BodyCount == 0 || detail.System.ScannedBodyCount < detail.System.BodyCount);
-            if (!spanshRes.IsComplete)
+            if (!IsComplete)
             {
                 found = await edsm.LookupSystemBodiesAsync(detail.System.Name, systemAddress) || found;
                 bool hasLegacyGapFill = detail.Bodies.Any(b =>
@@ -878,7 +878,7 @@ public sealed class TerminalServerHost : IAsyncDisposable
             Directory.CreateDirectory(snapDir);
 
             var slugBase = string.IsNullOrWhiteSpace(req.BodyName) ? req.SystemName : req.BodyName;
-            var safeSlug = new string(slugBase.Select(ch => char.IsLetterOrDigit(ch) ? ch : '_').ToArray()).Trim('_');
+            var safeSlug = new string([.. slugBase.Select(ch => char.IsLetterOrDigit(ch) ? ch : '_')]).Trim('_');
             if (safeSlug.Length > 48) safeSlug = safeSlug[..48];
             var tsStamp = DateTime.UtcNow.ToString("yyyyMMdd_HHmmss");
             var fullPngFileName = $"CEPHEUS_{tsStamp}_{safeSlug}.png";
@@ -1005,7 +1005,7 @@ public sealed class TerminalServerHost : IAsyncDisposable
             Directory.CreateDirectory(exportDir);
 
             var slugBase = string.IsNullOrWhiteSpace(req.BodyName) ? req.SystemName : req.BodyName;
-            var safeSlug = new string(slugBase.Select(ch => char.IsLetterOrDigit(ch) ? ch : '_').ToArray()).Trim('_');
+            var safeSlug = new string([.. slugBase.Select(ch => char.IsLetterOrDigit(ch) ? ch : '_')]).Trim('_');
             if (string.IsNullOrWhiteSpace(safeSlug)) safeSlug = "Plate";
             if (safeSlug.Length > 52) safeSlug = safeSlug[..52];
             var fileName = $"CEPHEUS_{DateTime.Now:yyyyMMdd_HHmmss}_{safeSlug}.png";
@@ -1287,8 +1287,7 @@ public sealed class TerminalServerHost : IAsyncDisposable
             incoming.Twitch.TurnMaxSeconds = Math.Clamp(incoming.Twitch.TurnMaxSeconds, 0, 600);
             incoming.Twitch.MaxQueueSize = Math.Clamp(incoming.Twitch.MaxQueueSize, 1, 20);
             incoming.Graphics ??= existing.Graphics;
-            if (incoming.Graphics is not null)
-                incoming.Graphics.TargetFps = incoming.Graphics.TargetFps is 0 or 30 or 60 or 120 or 165
+            incoming.Graphics?.TargetFps = incoming.Graphics.TargetFps is 0 or 30 or 60 or 120 or 165
                     ? incoming.Graphics.TargetFps
                     : 0;
 
@@ -1404,7 +1403,7 @@ public sealed class TerminalServerHost : IAsyncDisposable
                 var cur = db.GetGalaxySystems(false).FirstOrDefault(s => s.SystemAddress == snap.CurrentSystemAddress.Value);
                 if (cur is not null) { nx = cur.X; ny = cur.Y; nz = cur.Z; }
             }
-            var (added, anchors, message) = await edsm.FetchRandomLockedAnchorsAsync(req?.Count, nx, ny, nz);
+            var (added, anchors, message) = await edsm.FetchRandomLockedAnchorsAsync(req?.Count);
             return Results.Ok(new { added, anchors, message });
         });
 

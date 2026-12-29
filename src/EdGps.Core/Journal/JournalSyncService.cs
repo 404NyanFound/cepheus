@@ -10,9 +10,8 @@ namespace EdGps.Core.Journal;
 /// Manages incremental bulk journal log import, live tailing with safe newline-aligned byte offsets,
 /// and live NavRoute.json synchronization.
 /// </summary>
-public sealed class JournalSyncService : IDisposable
+public sealed class JournalSyncService(CartographyDatabase db) : IDisposable
 {
-    private readonly CartographyDatabase _db;
     private readonly JournalEventProcessor _processor = new();
     private readonly SemaphoreSlim _importLock = new(1, 1);
     private int _importDepth;
@@ -53,9 +52,9 @@ public sealed class JournalSyncService : IDisposable
     public ShipTelemetryBundle GetShipTelemetryBundle() => new()
     {
         LiveStatus = _liveStatus,
-        Loadout = _db.GetJsonBlob<ShipLoadoutSnapshot>("ship_loadout"),
+        Loadout = db.GetJsonBlob<ShipLoadoutSnapshot>("ship_loadout"),
         Cargo = _cargo,
-        CareerStats = _db.GetJsonBlob<CommanderCareerStats>("career_stats")
+        CareerStats = db.GetJsonBlob<CommanderCareerStats>("career_stats")
     };
 
     public async Task<ImportProgress> ImportDirectoryAsync(string directoryPath, CancellationToken ct = default)
@@ -66,7 +65,7 @@ public sealed class JournalSyncService : IDisposable
         {
             await _importLock.WaitAsync(ct);
             lockAcquired = true;
-            var settings = _db.GetSettings();
+            var settings = db.GetSettings();
             if (string.IsNullOrWhiteSpace(directoryPath) || !Directory.Exists(directoryPath))
                 return new ImportProgress { IsImporting = false };
 
@@ -90,7 +89,7 @@ public sealed class JournalSyncService : IDisposable
                 var (lines, _) = ReadCompleteLinesFromOffset(file.FullName, 0);
                 if (lines.Count > 0)
                 {
-                    await _db.ExecuteWriteTransactionAsync((conn, tx) =>
+                    await db.ExecuteWriteTransactionAsync((conn, tx) =>
                     {
                         foreach (var line in lines)
                         {
@@ -105,7 +104,7 @@ public sealed class JournalSyncService : IDisposable
                 OnImportProgress?.Invoke(progress);
             }
 
-            var stats = _db.GetStats();
+            var stats = db.GetStats();
             progress.SystemsImported = stats.TotalSystems;
             progress.BodiesImported = stats.TotalBodies;
             progress.IsImporting = false;
@@ -120,11 +119,6 @@ public sealed class JournalSyncService : IDisposable
         }
     }
 
-    public JournalSyncService(CartographyDatabase db)
-    {
-        _db = db;
-    }
-
     public async Task<ImportProgress> ImportAllLogsAsync(bool forceRebuild = false, CancellationToken ct = default)
     {
         Interlocked.Increment(ref _importDepth);
@@ -135,9 +129,9 @@ public sealed class JournalSyncService : IDisposable
             lockAcquired = true;
             Dictionary<long, string>? preservedNotes = null;
             if (forceRebuild)
-                preservedNotes = await _db.ResetCartographyDataAsync(ct);
+                preservedNotes = await db.ResetCartographyDataAsync(ct);
 
-            var settings = _db.GetSettings();
+            var settings = db.GetSettings();
             var dir = settings.JournalPath;
             if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
             {
@@ -169,7 +163,7 @@ public sealed class JournalSyncService : IDisposable
                 progress.CurrentFile = file.Name;
                 OnImportProgress?.Invoke(progress);
 
-                var saved = _db.GetImportedLogState(file.Name);
+                var saved = db.GetImportedLogState(file.Name);
                 long startOffset = saved?.LastByteOffset ?? 0;
                 int prevEvents = saved?.EventsProcessed ?? 0;
 
@@ -183,7 +177,7 @@ public sealed class JournalSyncService : IDisposable
                 var (lines, newOffset) = ReadCompleteLinesFromOffset(file.FullName, startOffset);
                 if (lines.Count > 0)
                 {
-                    await _db.ExecuteWriteTransactionAsync((conn, tx) =>
+                    await db.ExecuteWriteTransactionAsync((conn, tx) =>
                     {
                         foreach (var line in lines)
                         {
@@ -202,14 +196,14 @@ public sealed class JournalSyncService : IDisposable
             }
 
             if (preservedNotes is { Count: > 0 })
-                await _db.RestoreSystemNotesAsync(preservedNotes, ct);
+                await db.RestoreSystemNotesAsync(preservedNotes, ct);
 
             // Strictly local-only post-import refresh: NEVER emit live nav/EDSM/telemetry events during rebuild!
-            await RefreshNavRouteAsync(ct, suppressEvent: true);
-            await RefreshStatusAndCargoAsync(ct, suppressEvent: true);
-            _processor.SyncFromState(_db.GetCommanderSnapshot(false));
+            await RefreshNavRouteAsync(suppressEvent: true, ct: ct);
+            await RefreshStatusAndCargoAsync(suppressEvent: true, ct: ct);
+            _processor.SyncFromState(db.GetCommanderSnapshot(false));
 
-            var stats = _db.GetStats();
+            var stats = db.GetStats();
             progress.SystemsImported = stats.TotalSystems;
             progress.BodiesImported = stats.TotalBodies;
             progress.IsImporting = false;
@@ -224,9 +218,9 @@ public sealed class JournalSyncService : IDisposable
         }
     }
 
-    public async Task<List<NavRouteWaypoint>> RefreshNavRouteAsync(CancellationToken ct = default, bool suppressEvent = false)
+    public async Task<List<NavRouteWaypoint>> RefreshNavRouteAsync(bool suppressEvent = false, CancellationToken ct = default)
     {
-        var settings = _db.GetSettings();
+        var settings = db.GetSettings();
         var navPath = Path.Combine(settings.JournalPath ?? string.Empty, "NavRoute.json");
         var waypoints = new List<NavRouteWaypoint>();
 
@@ -273,12 +267,12 @@ public sealed class JournalSyncService : IDisposable
             }
 
             var serialized = JsonSerializer.Serialize(waypoints, JsonOpts);
-            await _db.ExecuteWriteTransactionAsync((conn, tx) =>
+            await db.ExecuteWriteTransactionAsync((conn, tx) =>
             {
                 CartographyDatabase.UpsertCommanderState(conn, tx, activeNavRouteJson: serialized);
             }, ct);
 
-            _processor.SyncFromState(_db.GetCommanderSnapshot(false), waypoints);
+            _processor.SyncFromState(db.GetCommanderSnapshot(false), waypoints);
             if (!suppressEvent)
                 OnNavRouteUpdated?.Invoke(waypoints);
         }
@@ -295,7 +289,7 @@ public sealed class JournalSyncService : IDisposable
         StopLiveWatcher();
         // Hydrate processor immediately from saved CommanderState & NavRoute so the very first jump after restart
         // already knows exact RemainingJumpsInRoute and FuelLevel!
-        _processor.SyncFromState(_db.GetCommanderSnapshot(false));
+        _processor.SyncFromState(db.GetCommanderSnapshot(false));
         _watchCts = new CancellationTokenSource();
         var token = _watchCts.Token;
         _watchTask = Task.Run(() => WatchLoopAsync(token), token);
@@ -337,7 +331,7 @@ public sealed class JournalSyncService : IDisposable
                     if (IsImporting)
                         continue;
 
-                    var settings = _db.GetSettings();
+                    var settings = db.GetSettings();
                     var dir = settings.JournalPath;
                     if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
                     {
@@ -378,7 +372,7 @@ public sealed class JournalSyncService : IDisposable
                         {
                             if (IsImporting) break;
 
-                            var saved = _db.GetImportedLogState(newest.Name);
+                            var saved = db.GetImportedLogState(newest.Name);
                             long offset = saved?.LastByteOffset ?? 0;
                             int prevCount = saved?.EventsProcessed ?? 0;
 
@@ -390,7 +384,7 @@ public sealed class JournalSyncService : IDisposable
                                 // locally with isLive: false so we NEVER thrash the GUI or flood EDSM/EDDN/Twitch!
                                 bool treatAsLive = lines.Count <= 25 && !IsImporting;
                                 var outcomes = new List<ProcessedEventOutcome>();
-                                await _db.ExecuteWriteTransactionAsync((conn, tx) =>
+                                await db.ExecuteWriteTransactionAsync((conn, tx) =>
                                 {
                                     foreach (var line in lines)
                                     {
@@ -460,13 +454,13 @@ public sealed class JournalSyncService : IDisposable
                                         if (settings.Edsm.UplinkMode is "realtime" or "departure" &&
                                             !string.IsNullOrWhiteSpace(settings.Edsm.ApiKey))
                                         {
-                                            await _db.EnqueueEdsmUplinkEventAsync(cand.SystemAddress, cand.Timestamp, cand.EventName, cand.RawJson, ct);
+                                            await db.EnqueueEdsmUplinkEventAsync(cand.SystemAddress, cand.Timestamp, cand.EventName, cand.RawJson, ct);
                                             if (settings.Edsm.UplinkMode == "realtime") queuedRealtime = true;
                                         }
                                     }
                                 }
 
-                                if (refreshNav && !IsImporting) await RefreshNavRouteAsync(ct);
+                                if (refreshNav && !IsImporting) await RefreshNavRouteAsync(ct: ct);
                                 if (queuedRealtime && !IsImporting) OnEdsmRealtimeEventQueued?.Invoke();
                                 else if (flushEdsm && !IsImporting) OnEdsmUplinkFlushRequested?.Invoke();
                             }
@@ -519,7 +513,7 @@ public sealed class JournalSyncService : IDisposable
             if (string.IsNullOrWhiteSpace(json) || string.Equals(json, _lastNavRouteJson, StringComparison.Ordinal))
                 return;
             _lastNavRouteJson = json;
-            await RefreshNavRouteAsync(ct);
+            await RefreshNavRouteAsync(ct: ct);
         }
         catch { }
     }
@@ -573,9 +567,9 @@ public sealed class JournalSyncService : IDisposable
         return (lines, startOffset + sliceLen);
     }
 
-    public async Task RefreshStatusAndCargoAsync(CancellationToken ct = default, bool suppressEvent = false)
+    public async Task RefreshStatusAndCargoAsync(bool suppressEvent = false, CancellationToken ct = default)
     {
-        var dir = _db.GetSettings().JournalPath;
+        var dir = db.GetSettings().JournalPath;
         if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return;
 
         var statusPath = Path.Combine(dir, "Status.json");
@@ -637,7 +631,7 @@ public sealed class JournalSyncService : IDisposable
             }
 
             // Resolve ship's last known in-system origin body (if near a planet via BodyName, update anchor)
-            var curSnap = _db.GetCommanderSnapshot(false);
+            var curSnap = db.GetCommanderSnapshot(false);
             var curSysAddr = curSnap.CurrentSystemAddress;
             if (curSysAddr.HasValue)
             {
@@ -648,7 +642,7 @@ public sealed class JournalSyncService : IDisposable
                 }
                 if (!string.IsNullOrWhiteSpace(status.BodyName))
                 {
-                    var detForOrigin = _db.GetSystemDetail(curSysAddr.Value, false);
+                    var detForOrigin = db.GetSystemDetail(curSysAddr.Value, false);
                     var matchedBody = detForOrigin?.Bodies.FirstOrDefault(b =>
                         b.Name.Equals(status.BodyName, StringComparison.OrdinalIgnoreCase));
                     if (matchedBody is not null)
@@ -688,7 +682,7 @@ public sealed class JournalSyncService : IDisposable
             // Resync view if Elite Dangerous boots up AFTER C.E.P.H.E.U.S. was already running
             if (emitTransitions && !wasOnline && status.Online && curSysAddr.HasValue)
             {
-                _ = RefreshNavRouteAsync(ct);
+                _ = RefreshNavRouteAsync(ct: ct);
                 if (status.SurfaceEngaged && _shipOriginBodyId.HasValue)
                 {
                     OnTerminalCommand?.Invoke(new TerminalCommand
@@ -714,7 +708,7 @@ public sealed class JournalSyncService : IDisposable
             // Keep body in focus on the 3D Orrery when entering Orbital Glide or landing on a moon/planet
             if (emitTransitions && !wasSurface && status.SurfaceEngaged && curSysAddr.HasValue && _shipOriginBodyId.HasValue)
             {
-                var settings = _db.GetSettings();
+                var settings = db.GetSettings();
                 if (settings.AutoDirector.AutoSwitchOnFssMode)
                 {
                     OnTerminalCommand?.Invoke(new TerminalCommand
@@ -735,8 +729,8 @@ public sealed class JournalSyncService : IDisposable
                 status.DestinationBody.HasValue &&
                 (status.DestinationBody != prevDestBody || status.DestinationSystem != prevDestSys))
             {
-                var settings = _db.GetSettings();
-                var detail = _db.GetSystemDetail(curSysAddr.Value, settings.UppercaseSuffixes);
+                var settings = db.GetSettings();
+                var detail = db.GetSystemDetail(curSysAddr.Value, settings.UppercaseSuffixes);
                 var targetBody = detail?.Bodies.FirstOrDefault(b => b.BodyId == status.DestinationBody.Value);
                 if (targetBody is not null)
                 {
@@ -778,10 +772,10 @@ public sealed class JournalSyncService : IDisposable
             // Track Elite Dangerous FSS Mode entry/exit (GuiFocus == 9)
             if (emitTransitions && prevFocus >= 0 && prevFocus != status.GuiFocus)
             {
-                var settings = _db.GetSettings();
-                var snap = _db.GetCommanderSnapshot(settings.UppercaseSuffixes);
+                var settings = db.GetSettings();
+                var snap = db.GetCommanderSnapshot(settings.UppercaseSuffixes);
                 var curAddr = snap.CurrentSystemAddress;
-                var detail = curAddr.HasValue ? _db.GetSystemDetail(curAddr.Value, settings.UppercaseSuffixes) : null;
+                var detail = curAddr.HasValue ? db.GetSystemDetail(curAddr.Value, settings.UppercaseSuffixes) : null;
 
                 int planetCount = detail?.Bodies.Count(b => b.Category == "Planet") ?? 0;
                 int starCount = detail?.Bodies.Count(b => b.Category == "Star") ?? 0;

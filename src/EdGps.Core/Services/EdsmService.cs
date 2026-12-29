@@ -12,19 +12,20 @@ namespace EdGps.Core.Services;
 
 public sealed class EdsmService : IDisposable
 {
-    private static readonly HashSet<string> BulkEligibleEvents = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly HashSet<string> BulkEligibleEvents =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "LoadGame", "FSDJump", "Location", "CarrierJump", "Scan", "FSSDiscoveryScan",
         "FSSAllBodiesFound", "SAAScanComplete", "FSSBodySignals", "SAASignalsFound",
         "FSSSignalDiscovered", "ScanBaryCentre", "Docked", "Undocked",
         "SellExplorationData", "MultiSellExplorationData"
-    };
+    ];
 
     private readonly CartographyDatabase _db;
     private readonly HttpClient _http;
     private readonly SemaphoreSlim _rateLock = new(1, 1);
-    private readonly object _bulkLock = new();
-    private readonly object _rateStatsLock = new();
+    private readonly Lock _bulkLock = new();
+    private readonly Lock _rateStatsLock = new();
     private readonly Queue<DateTime> _localRequestTimestampsUtc = new();
     private readonly ConcurrentDictionary<string, byte> _verifiedAnchorsSession = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, (DateTime FetchedAtUtc, ArchiveSystemLookupResponse Response)> _remotePreviewCache = new(StringComparer.OrdinalIgnoreCase);
@@ -151,8 +152,8 @@ public sealed class EdsmService : IDisposable
         _db = db;
         _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("CEPHEUS/2.0 (by 404NyanFound)");
-        foreach (var c in CanonicalAnchors)
-            _verifiedAnchorsSession[c.Name] = 1;
+        foreach (var (Name, _, _, _) in CanonicalAnchors)
+            _verifiedAnchorsSession[Name] = 1;
 
         // Restore any active 429 cooldown & last real server headers from SQLite across restarts
         try
@@ -182,8 +183,8 @@ public sealed class EdsmService : IDisposable
     /// </summary>
     public async Task<int> LookupSystemsBatchAsync(
         IEnumerable<string> systemNames,
-        CancellationToken ct = default,
-        bool skipAlreadyLocked = true)
+        bool skipAlreadyLocked = true,
+        CancellationToken ct = default)
     {
         var settings = _db.GetSettings();
         if (!settings.Edsm.PublicLookupsEnabled) return 0;
@@ -444,12 +445,12 @@ public sealed class EdsmService : IDisposable
 
             // Enrich queued events with _systemAddress/_systemName/_systemCoordinates so EDSM links every event cleanly
             var eventNodes = new List<JsonObject>();
-            foreach (var p in pending)
+            foreach (var (Id, SystemAddress, EventName, EventJson) in pending)
             {
                 JsonNode? parsed;
-                try { parsed = JsonNode.Parse(p.EventJson); } catch { continue; }
+                try { parsed = JsonNode.Parse(EventJson); } catch { continue; }
                 if (parsed is not JsonObject obj) continue;
-                if (p.SystemAddress > 0 && allSysMap.TryGetValue(p.SystemAddress, out var sys))
+                if (SystemAddress > 0 && allSysMap.TryGetValue(SystemAddress, out var sys))
                 {
                     obj["_systemAddress"] ??= sys.SystemAddress;
                     obj["_systemName"] ??= sys.Name;
@@ -483,7 +484,7 @@ public sealed class EdsmService : IDisposable
                     if (touchedSys.Count > 0)
                     {
                         await Task.Delay(1200, ct);
-                        await LookupSystemsBatchAsync(touchedSys.Select(s => s.Name), ct);
+                        await LookupSystemsBatchAsync(touchedSys.Select(s => s.Name), ct: ct);
                         if (settings.Edsm.AutoTrilaterateUnlocked)
                         {
                             var refreshed = _db.GetGalaxySystems(false).ToDictionary(s => s.SystemAddress);
@@ -491,7 +492,7 @@ public sealed class EdsmService : IDisposable
                             {
                                 if (refreshed.TryGetValue(a, out var s) && s.EdsmKnown == true && s.EdsmCoordsLocked == false)
                                 {
-                                    var tr = await SubmitTrilaterationAsync(s.Name, s.SystemAddress, s.X, s.Y, s.Z, ct);
+                                    var tr = await SubmitTrilaterationAsync(s.Name, s.SystemAddress, s.X, s.Y, s.Z, ct: ct);
                                     if (tr.CoordsLockedNow) autoLocked++;
                                 }
                             }
@@ -570,9 +571,6 @@ public sealed class EdsmService : IDisposable
     /// </summary>
     public async Task<(int AddedCount, List<EdsmAnchorRecord> AllAnchors, string Message)> FetchRandomLockedAnchorsAsync(
         int? requestedCount = null,
-        double? nearX = null,
-        double? nearY = null,
-        double? nearZ = null,
         CancellationToken ct = default)
     {
         var settings = _db.GetSettings();
@@ -582,25 +580,25 @@ public sealed class EdsmService : IDisposable
 
         // Pick 5 purely random regions scattered across the whole galaxy (no local clustering bias)
         var queryCenters = new List<(string Region, double X, double Y, double Z)>();
-        foreach (var seed in GalacticAnchorSeeds.OrderBy(_ => Random.Shared.Next()).Take(5))
+        foreach (var (Region, X, Y, Z) in GalacticAnchorSeeds.OrderBy(_ => Random.Shared.Next()).Take(5))
         {
             queryCenters.Add((
-                seed.Region,
-                seed.X + Random.Shared.Next(-350, 351),
-                seed.Y + Random.Shared.Next(-160, 161),
-                seed.Z + Random.Shared.Next(-350, 351)));
+                Region,
+                X + Random.Shared.Next(-350, 351),
+                Y + Random.Shared.Next(-160, 161),
+                Z + Random.Shared.Next(-350, 351)));
         }
 
         var discovered = new List<EdsmAnchorRecord>();
 
-        foreach (var center in queryCenters)
+        foreach (var (Region, X, Y, Z) in queryCenters)
         {
             if (discovered.Count >= targetCount) break;
 
-            var url = $"https://www.edsm.net/api-v1/cube-systems?x={center.X:F2}&y={center.Y:F2}&z={center.Z:F2}&size=200&showCoordinates=1&showId=1";
+            var url = $"https://www.edsm.net/api-v1/cube-systems?x={X:F2}&y={Y:F2}&z={Z:F2}&size=200&showCoordinates=1&showId=1";
             try
             {
-                using var resp = await SendEdsmGetAsync(url, $"Anchor Pull ({center.Region})", ct, politeSpacingMs: 350);
+                using var resp = await SendEdsmGetAsync(url, $"Anchor Pull ({Region})", ct, politeSpacingMs: 350);
                 if (!resp.IsSuccessStatusCode) continue;
 
                 var body = await resp.Content.ReadAsStringAsync(ct);
@@ -635,7 +633,7 @@ public sealed class EdsmService : IDisposable
                         X = x,
                         Y = y,
                         Z = z,
-                        SourceRegion = center.Region,
+                        SourceRegion = Region,
                         IsCanonical = false,
                         ConfirmedLocked = true,
                         FetchedAtUtc = DateTime.UtcNow,
@@ -687,26 +685,26 @@ public sealed class EdsmService : IDisposable
     {
         var count = Math.Clamp(targetCount, 4, 24);
         var queryCenters = new List<(string Region, double X, double Y, double Z)>();
-        foreach (var seed in GalacticAnchorSeeds.OrderBy(_ => Random.Shared.Next()).Take(6))
+        foreach (var (Region, X, Y, Z) in GalacticAnchorSeeds.OrderBy(_ => Random.Shared.Next()).Take(6))
         {
             queryCenters.Add((
-                seed.Region,
-                seed.X + Random.Shared.Next(-450, 451),
-                seed.Y + Random.Shared.Next(-200, 201),
-                seed.Z + Random.Shared.Next(-450, 451)));
+                Region,
+                X + Random.Shared.Next(-450, 451),
+                Y + Random.Shared.Next(-200, 201),
+                Z + Random.Shared.Next(-450, 451)));
         }
 
         var rawCandidates = new List<(string Name, double X, double Y, double Z)>();
         var candidateMeta = new Dictionary<string, (long? Id64, string Region)>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var center in queryCenters)
+        foreach (var (Region, X, Y, Z) in queryCenters)
         {
             if (rawCandidates.Count >= count) break;
 
-            var url = $"https://www.edsm.net/api-v1/cube-systems?x={center.X:F2}&y={center.Y:F2}&z={center.Z:F2}&size=200&showCoordinates=1&showId=1";
+            var url = $"https://www.edsm.net/api-v1/cube-systems?x={X:F2}&y={Y:F2}&z={Z:F2}&size=200&showCoordinates=1&showId=1";
             try
             {
-                using var resp = await SendEdsmGetAsync(url, $"Exception Anchor Pull ({center.Region})", ct, politeSpacingMs: 350);
+                using var resp = await SendEdsmGetAsync(url, $"Exception Anchor Pull ({Region})", ct, politeSpacingMs: 350);
                 if (!resp.IsSuccessStatusCode) continue;
 
                 var body = await resp.Content.ReadAsStringAsync(ct);
@@ -739,7 +737,7 @@ public sealed class EdsmService : IDisposable
                 foreach (var pick in regionPicks.OrderBy(_ => Random.Shared.Next()).Take(take))
                 {
                     rawCandidates.Add((pick.Name, pick.X, pick.Y, pick.Z));
-                    candidateMeta[pick.Name] = (pick.Id64, center.Region);
+                    candidateMeta[pick.Name] = (pick.Id64, Region);
                 }
             }
             catch { }
@@ -749,8 +747,8 @@ public sealed class EdsmService : IDisposable
             return [];
 
         // Mandatory authoritative EDSM verification (/api-v1/systems coordsLocked === true) BEFORE using any exception anchor!
-        foreach (var rc in rawCandidates)
-            _verifiedAnchorsSession.TryRemove(rc.Name, out _);
+        foreach (var (Name, X, Y, Z) in rawCandidates)
+            _verifiedAnchorsSession.TryRemove(Name, out _);
 
         var verified = await ConfirmCachedAnchorsAsync(rawCandidates, ct);
         if (verified.Count == 0)
@@ -778,7 +776,7 @@ public sealed class EdsmService : IDisposable
         await _db.UpsertEdsmAnchorsAsync(records, ct);
         OnAnchorsUpdated?.Invoke(_db.GetEdsmAnchors(_db.GetSettings().UppercaseSuffixes));
 
-        return verified.Select(v => new AnchorPoint(v.Name, v.X, v.Y, v.Z)).ToList();
+        return [.. verified.Select(v => new AnchorPoint(v.Name, v.X, v.Y, v.Z))];
     }
 
     /// <summary>
@@ -795,8 +793,8 @@ public sealed class EdsmService : IDisposable
         double x,
         double y,
         double z,
-        CancellationToken ct = default,
-        bool allowAutoPullMoreAnchors = true)
+        bool allowAutoPullMoreAnchors = true,
+        CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(systemName))
             return new TrilaterationResult { Success = false, Message = "System name is required." };
@@ -815,7 +813,7 @@ public sealed class EdsmService : IDisposable
             if (registered.Ok)
             {
                 await Task.Delay(1500, ct);
-                await LookupSystemsBatchAsync([systemName], ct);
+                await LookupSystemsBatchAsync([systemName], ct: ct);
                 var afterReg = _db.GetGalaxySystems(false).FirstOrDefault(s => s.SystemAddress == systemAddress);
                 if (afterReg?.EdsmCoordsLocked == true)
                 {
@@ -836,7 +834,7 @@ public sealed class EdsmService : IDisposable
         int totalPulledAnchors = 0;
 
         // 1) Gather random confirmed-locked anchors from our cached pool (up to 100 + canonical) and verify via EDSM
-        var allCachedCandidates = BuildAnchorPool(systemName, x, y, z, maxCount: CartographyDatabase.MaxCachedAnchors + CanonicalAnchors.Length);
+        var allCachedCandidates = BuildAnchorPool(systemName, maxCount: CartographyDatabase.MaxCachedAnchors + CanonicalAnchors.Length);
         var verifiedPool = new List<AnchorPoint>();
         var verifiedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { systemName };
 
@@ -844,10 +842,10 @@ public sealed class EdsmService : IDisposable
         var initialBatch = allCachedCandidates.Take(24).ToList();
         var remainingCached = allCachedCandidates.Skip(24).ToList();
         var confirmedInitial = await ConfirmCachedAnchorsAsync(initialBatch, ct);
-        foreach (var c in confirmedInitial)
+        foreach (var (Name, X, Y, Z) in confirmedInitial)
         {
-            if (verifiedNames.Add(c.Name))
-                verifiedPool.Add(new AnchorPoint(c.Name, c.X, c.Y, c.Z));
+            if (verifiedNames.Add(Name))
+                verifiedPool.Add(new AnchorPoint(Name, X, Y, Z));
         }
 
         // 2) Iterative local zero-drift solve: starts with 4 random verified anchors, adds +1 random anchor until 0 drift + unique voxel lock
@@ -858,10 +856,10 @@ public sealed class EdsmService : IDisposable
         if (!solve.LocalLockConfirmed && remainingCached.Count > 0)
         {
             var confirmedRest = await ConfirmCachedAnchorsAsync(remainingCached, ct);
-            foreach (var c in confirmedRest)
+            foreach (var (Name, X, Y, Z) in confirmedRest)
             {
-                if (verifiedNames.Add(c.Name))
-                    verifiedPool.Add(new AnchorPoint(c.Name, c.X, c.Y, c.Z));
+                if (verifiedNames.Add(Name))
+                    verifiedPool.Add(new AnchorPoint(Name, X, Y, Z));
             }
 
             solve = TrilaterationSolver.SolveIteratively(
@@ -931,7 +929,7 @@ public sealed class EdsmService : IDisposable
             if (registered.Ok)
             {
                 await Task.Delay(1500, ct);
-                await LookupSystemsBatchAsync([systemName], ct);
+                await LookupSystemsBatchAsync([systemName], ct: ct);
                 result = await PostTrilaterationOnceAsync(systemName, systemAddress, x, y, z, cmdr, provenAnchors, ct);
                 result.Message = $"Registered on EDSM first · {result.Message}";
             }
@@ -999,7 +997,7 @@ public sealed class EdsmService : IDisposable
         return result;
     }
 
-    private List<(string Name, double X, double Y, double Z)> BuildAnchorPool(string excludeName, double x, double y, double z, int maxCount)
+    private List<(string Name, double X, double Y, double Z)> BuildAnchorPool(string excludeName, int maxCount)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { excludeName };
         var pool = new List<(string Name, double X, double Y, double Z)>();
@@ -1017,7 +1015,7 @@ public sealed class EdsmService : IDisposable
             .Take(Math.Max(0, maxCount - pool.Count));
 
         pool.AddRange(dynamicAndLocal);
-        return pool.OrderBy(_ => Random.Shared.Next()).Take(maxCount).ToList();
+        return [.. pool.OrderBy(_ => Random.Shared.Next()).Take(maxCount)];
     }
 
     /// <summary>
@@ -1063,8 +1061,8 @@ public sealed class EdsmService : IDisposable
                 if (doc.RootElement.ValueKind != JsonValueKind.Array)
                     continue;
 
-                foreach (var c in chunk)
-                    checkedNames.Add(c.Name);
+                foreach (var (Name, X, Y, Z) in chunk)
+                    checkedNames.Add(Name);
 
                 foreach (var item in doc.RootElement.EnumerateArray())
                 {
@@ -1093,18 +1091,18 @@ public sealed class EdsmService : IDisposable
             }
         }
 
-        foreach (var c in needsCheck)
+        foreach (var (Name, X, Y, Z) in needsCheck)
         {
-            if (confirmedByEdsm.TryGetValue(c.Name, out var coords))
+            if (confirmedByEdsm.TryGetValue(Name, out var coords))
             {
-                _verifiedAnchorsSession[c.Name] = 1;
-                confirmed.Add((c.Name, coords.X, coords.Y, coords.Z));
-                dbUpdates.Add((c.Name, true, coords.X, coords.Y, coords.Z));
+                _verifiedAnchorsSession[Name] = 1;
+                confirmed.Add((Name, coords.X, coords.Y, coords.Z));
+                dbUpdates.Add((Name, true, coords.X, coords.Y, coords.Z));
             }
-            else if (checkedNames.Contains(c.Name))
+            else if (checkedNames.Contains(Name))
             {
                 // EDSM authoritatively responded and this anchor is NOT coordsLocked: true
-                dbUpdates.Add((c.Name, false, null, null, null));
+                dbUpdates.Add((Name, false, null, null, null));
             }
         }
 
@@ -1211,7 +1209,7 @@ public sealed class EdsmService : IDisposable
             }
 
             // Query EDSM's authoritative /api-v1/systems coordsLocked boolean instead of guessing from 102/104!
-            await LookupSystemsBatchAsync([systemName], ct, skipAlreadyLocked: false);
+            await LookupSystemsBatchAsync([systemName], skipAlreadyLocked: false, ct: ct);
             var verifiedSys = _db.GetGalaxySystems(false).FirstOrDefault(s => s.SystemAddress == systemAddress);
             bool trulyLocked = verifiedSys?.EdsmCoordsLocked == true;
 
@@ -1282,9 +1280,8 @@ public sealed class EdsmService : IDisposable
     public async Task<bool> GapFillSingleSystemAsync(
         string systemName,
         long systemAddress,
-        CancellationToken ct = default,
         string? reason = null,
-        int minRemainingBudget = 0)
+        CancellationToken ct = default)
     {
         var settings = _db.GetSettings();
         if (!settings.Edsm.PublicLookupsEnabled || string.IsNullOrWhiteSpace(systemName))
@@ -1385,7 +1382,7 @@ public sealed class EdsmService : IDisposable
                         foreach (var prop in acEl.EnumerateObject())
                         {
                             if (prop.Value.ValueKind == JsonValueKind.Number && prop.Value.TryGetDouble(out var pct))
-                                acList.Add(new { Name = prop.Name, Percent = pct });
+                                acList.Add(new { prop.Name, Percent = pct });
                         }
                         if (acList.Count > 0) atmoCompJson = JsonSerializer.Serialize(acList);
                     }
@@ -1569,10 +1566,8 @@ public sealed class EdsmService : IDisposable
             .ToList();
         if (uncheckedNames.Count > 0)
         {
-            await LookupSystemsBatchAsync(uncheckedNames, ct, skipAlreadyLocked: true);
-            candidates = _db.GetIncompleteSystems(Math.Max(maxSystems * 8, 80))
-                .Where(s => !checkedMap.TryGetValue(s.SystemAddress, out var lastChecked) || lastChecked < recentCutoff)
-                .ToList();
+            await LookupSystemsBatchAsync(uncheckedNames, skipAlreadyLocked: true, ct: ct);
+            candidates = [.. _db.GetIncompleteSystems(Math.Max(maxSystems * 8, 80)).Where(s => !checkedMap.TryGetValue(s.SystemAddress, out var lastChecked) || lastChecked < recentCutoff)];
         }
 
         // Skip systems that EDSM does not know about OR where EDSM already has <= our scanned body count
@@ -1597,7 +1592,7 @@ public sealed class EdsmService : IDisposable
         foreach (var sys in eligible)
         {
             ct.ThrowIfCancellationRequested();
-            if (await GapFillSingleSystemAsync(sys.Name, sys.SystemAddress, ct, reason: $"Startup Gap-Check: {sys.Name}"))
+            if (await GapFillSingleSystemAsync(sys.Name, sys.SystemAddress, reason: $"Startup Gap-Check: {sys.Name}", ct: ct))
                 filled++;
         }
         return filled;
@@ -1643,7 +1638,7 @@ public sealed class EdsmService : IDisposable
                     var curSys = snap.CurrentSystemAddress.HasValue
                         ? _db.GetGalaxySystems(false).FirstOrDefault(s => s.SystemAddress == snap.CurrentSystemAddress.Value)
                         : null;
-                    await FetchRandomLockedAnchorsAsync(settings.Edsm.AnchorPullCount, curSys?.X, curSys?.Y, curSys?.Z, ct);
+                    await FetchRandomLockedAnchorsAsync(settings.Edsm.AnchorPullCount, ct);
                 }
 
                 // 3) Check any systems that have NEVER been checked OR had CoordsLocked reset for truth verification (batched 40/request)
@@ -1654,7 +1649,7 @@ public sealed class EdsmService : IDisposable
 
                 if (uncheckedSystems.Count > 0)
                 {
-                    await LookupSystemsBatchAsync(uncheckedSystems, ct);
+                    await LookupSystemsBatchAsync(uncheckedSystems, ct: ct);
                 }
 
                 // 4) Auto-trilaterate ONLY Orange systems we have NOT already locally trilaterated (capped to 15/startup)
@@ -1669,7 +1664,7 @@ public sealed class EdsmService : IDisposable
                     foreach (var sys in unlocked)
                     {
                         ct.ThrowIfCancellationRequested();
-                        var res = await SubmitTrilaterationAsync(sys.Name, sys.SystemAddress, sys.X, sys.Y, sys.Z, ct, allowAutoPullMoreAnchors: true);
+                        var res = await SubmitTrilaterationAsync(sys.Name, sys.SystemAddress, sys.X, sys.Y, sys.Z, allowAutoPullMoreAnchors: true, ct: ct);
                         if (res.CoordsLockedNow) newlyLocked++;
                         await Task.Delay(900, ct);
                     }
@@ -1762,19 +1757,19 @@ public sealed class EdsmService : IDisposable
             int imported = 0;
             await _db.ExecuteWriteTransactionAsync((conn, tx) =>
             {
-                foreach (var e in entries)
+                foreach (var (Name, SysAddr, Date) in entries)
                 {
-                    if (!coordsMap.TryGetValue(e.Name, out var c)) continue;
-                    var addr = e.SysAddr ?? c.Id64;
+                    if (!coordsMap.TryGetValue(Name, out var c)) continue;
+                    var addr = SysAddr ?? c.Id64;
                     if (addr == 0) continue;
 
                     CartographyDatabase.UpsertSystem(
-                        conn, tx, addr, e.Name,
+                        conn, tx, addr, Name,
                         x: c.X, y: c.Y, z: c.Z,
-                        markVisited: true, visitTimestamp: e.Date);
+                        markVisited: true, visitTimestamp: Date);
 
                     CartographyDatabase.InsertJumpHistory(
-                        conn, tx, e.Date, "EdsmFlightLog", addr, null, 0, 0, 0, null, null);
+                        conn, tx, Date, "EdsmFlightLog", addr, null, 0, 0, 0, null, null);
                     imported++;
                 }
             }, ct);
@@ -1924,7 +1919,7 @@ public sealed class EdsmService : IDisposable
             foreach (var chunk in candidates.Chunk(40))
             {
                 ct.ThrowIfCancellationRequested();
-                await LookupSystemsBatchAsync(chunk.Select(s => s.Name), ct, skipAlreadyLocked: true);
+                await LookupSystemsBatchAsync(chunk.Select(s => s.Name), skipAlreadyLocked: true, ct: ct);
                 prog.SystemsVerified += chunk.Length;
                 prog.Message = $"Pre-checked {prog.SystemsVerified}/{prog.TotalSystemsToVerify} candidates on EDSM...";
                 UpdateBulkProgress(prog);
@@ -1958,7 +1953,7 @@ public sealed class EdsmService : IDisposable
             foreach (var sys in toUpgrade)
             {
                 ct.ThrowIfCancellationRequested();
-                var res = await SubmitTrilaterationAsync(sys.Name, sys.SystemAddress, sys.X, sys.Y, sys.Z, ct);
+                var res = await SubmitTrilaterationAsync(sys.Name, sys.SystemAddress, sys.X, sys.Y, sys.Z, ct: ct);
                 prog.TrilateratedCount++;
                 if (res.CoordsLockedNow) prog.LockedCount++;
                 else if (res.LocallyTrilaterated) upgradedLocal++;
@@ -2190,7 +2185,7 @@ public sealed class EdsmService : IDisposable
         // 2) Check EDSM for current existence & lock status
         if (settings.Edsm.PublicLookupsEnabled)
         {
-            await LookupSystemsBatchAsync([systemName], ct, skipAlreadyLocked: true);
+            await LookupSystemsBatchAsync([systemName], skipAlreadyLocked: true, ct: ct);
         }
 
         var local = _db.GetGalaxySystems(false).FirstOrDefault(s => s.SystemAddress == systemAddress);
@@ -2229,7 +2224,7 @@ public sealed class EdsmService : IDisposable
                     justRegistered = true;
                     // Give EDSM's public index ~3s to reflect the newly registered system
                     await Task.Delay(3000, ct);
-                    await LookupSystemsBatchAsync([systemName], ct, skipAlreadyLocked: false);
+                    await LookupSystemsBatchAsync([systemName], skipAlreadyLocked: false, ct: ct);
                     local = _db.GetGalaxySystems(false).FirstOrDefault(s => s.SystemAddress == systemAddress);
 
                     // Even if EDSM's public /api-v1/systems cache lags a few seconds, api-journal-v1 accepted it!
@@ -2260,7 +2255,7 @@ public sealed class EdsmService : IDisposable
             local?.EdsmCoordsLocked != true &&
             local?.EdsmLocallyTrilaterated != true)
         {
-            await SubmitTrilaterationAsync(systemName, systemAddress, x, y, z, ct);
+            await SubmitTrilaterationAsync(systemName, systemAddress, x, y, z, ct: ct);
         }
 
         OnSystemsStatusChanged?.Invoke();
@@ -2290,7 +2285,7 @@ public sealed class EdsmService : IDisposable
             {
                 ct.ThrowIfCancellationRequested();
                 await WaitForRateLimitAsync(ct, prog, politeSpacingMs: 550);
-                await LookupSystemsBatchAsync(chunk.Select(s => s.Name), ct, skipAlreadyLocked: true);
+                await LookupSystemsBatchAsync(chunk.Select(s => s.Name), skipAlreadyLocked: true, ct: ct);
                 prog.SystemsVerified += chunk.Length;
                 prog.RateLimitRemaining = _rateRemaining;
                 prog.Message = $"Verified {prog.SystemsVerified}/{prog.TotalSystemsToVerify} unchecked/unlocked systems (skipped {alreadyLockedCount} cached Green) · Rate left: {_rateRemaining}";
@@ -2316,7 +2311,7 @@ public sealed class EdsmService : IDisposable
                 {
                     ct.ThrowIfCancellationRequested();
                     await WaitForRateLimitAsync(ct, prog, politeSpacingMs: 900);
-                    var res = await SubmitTrilaterationAsync(sys.Name, sys.SystemAddress, sys.X, sys.Y, sys.Z, ct);
+                    var res = await SubmitTrilaterationAsync(sys.Name, sys.SystemAddress, sys.X, sys.Y, sys.Z, ct: ct);
                     prog.TrilateratedCount++;
                     if (res.CoordsLockedNow) prog.LockedCount++;
                     else if (res.LocallyTrilaterated) awaitingSecondCmdr++;
@@ -2377,10 +2372,10 @@ public sealed class EdsmService : IDisposable
         return await SendEdsmRequestCoreAsync(
             () => new HttpRequestMessage(HttpMethod.Get, url),
             reason,
-            ct,
             bulkProg,
             politeSpacingMs,
-            retryOn429);
+            retryOn429,
+            ct);
     }
 
     private async Task<HttpResponseMessage> SendEdsmPostAsync(
@@ -2395,10 +2390,10 @@ public sealed class EdsmService : IDisposable
         return await SendEdsmRequestCoreAsync(
             () => new HttpRequestMessage(HttpMethod.Post, url) { Content = contentFactory() },
             reason,
-            ct,
             bulkProg,
             politeSpacingMs,
-            retryOn429);
+            retryOn429,
+            ct);
     }
 
     /// <summary>
@@ -2410,10 +2405,10 @@ public sealed class EdsmService : IDisposable
     private async Task<HttpResponseMessage> SendEdsmRequestCoreAsync(
         Func<HttpRequestMessage> requestFactory,
         string reason,
-        CancellationToken ct,
         EdsmBulkUplinkProgress? bulkProg,
         int politeSpacingMs,
-        bool retryOn429)
+        bool retryOn429,
+        CancellationToken ct)
     {
         Interlocked.Increment(ref _queuedRequests);
         bool entered = false;
@@ -2831,7 +2826,7 @@ public sealed class EdsmService : IDisposable
                                     foreach (var prop in acEl.EnumerateObject())
                                     {
                                         if (prop.Value.ValueKind == JsonValueKind.Number && prop.Value.TryGetDouble(out var pct))
-                                            list.Add(new { Name = prop.Name, Percent = pct });
+                                            list.Add(new { prop.Name, Percent = pct });
                                     }
                                     if (list.Count > 0) atmoCompJson = JsonSerializer.Serialize(list);
                                 }
@@ -3034,7 +3029,7 @@ public sealed class EdsmService : IDisposable
                                     Economy = GetJsonString(stEl, "economy"),
                                     Government = GetJsonString(stEl, "government"),
                                     Allegiance = GetJsonString(stEl, "allegiance"),
-                                    Services = services.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                                    Services = [.. services.Distinct(StringComparer.OrdinalIgnoreCase)],
                                     HasCartographics = services.Any(s => s.Contains("Cartographics", StringComparison.OrdinalIgnoreCase)),
                                     HasVistaGenomics = services.Any(s => s.Contains("Genomics", StringComparison.OrdinalIgnoreCase)),
                                     HasRepair = services.Any(s => s.Equals("Repair", StringComparison.OrdinalIgnoreCase)),
@@ -3109,7 +3104,7 @@ public sealed class EdsmService : IDisposable
                 Detail = new StarSystemDetail
                 {
                     System = summary,
-                    Bodies = bodies.OrderBy(b => b.BodyId).ToList(),
+                    Bodies = [.. bodies.OrderBy(b => b.BodyId)],
                     Stations = stations
                 }
             };

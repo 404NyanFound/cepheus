@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+
 using EdGps.Core.Data;
 using EdGps.Core.Formatting;
 using EdGps.Core.Models;
@@ -20,14 +22,15 @@ public sealed class ProcessedEventOutcome
 /// <summary>
 /// Parses Elite Dangerous Odyssey journal JSON lines and applies non-destructive database updates.
 /// </summary>
-public sealed class JournalEventProcessor
+public sealed partial class JournalEventProcessor
 {
-    private static readonly HashSet<string> EdsmEligibleEvents = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly HashSet<string> EdsmEligibleEvents =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "FSDJump", "Location", "CarrierJump", "Scan", "FSSDiscoveryScan",
         "FSSAllBodiesFound", "SAAScanComplete", "FSSBodySignals", "SAASignalsFound",
         "FSSSignalDiscovered", "ScanBaryCentre", "Docked", "Undocked", "LoadGame"
-    };
+    ];
 
     private long? _lastSystemAddress;
     private string? _lastShipName;
@@ -1043,7 +1046,7 @@ public sealed class JournalEventProcessor
 
                     // Capture orbital stations, megaships & Fleet Carriers discovered in FSS signals
                     bool looksLikeCarrier = string.Equals(sigType, "FleetCarrier", StringComparison.OrdinalIgnoreCase)
-                        || System.Text.RegularExpressions.Regex.IsMatch(locName, @"\b[A-Z0-9]{3}-[A-Z0-9]{3}$");
+                        || MyRegex.IsMatch(locName);
                     bool looksLikeStation = isStation || looksLikeCarrier || (sigType is not null && (
                         sigType.StartsWith("Station", StringComparison.OrdinalIgnoreCase) ||
                         sigType.Equals("Outpost", StringComparison.OrdinalIgnoreCase) ||
@@ -1811,4 +1814,7 @@ public sealed class JournalEventProcessor
         "SurfaceStation" => "Planetary Port",
         _ => string.IsNullOrWhiteSpace(stationType) ? "Orbital Station" : stationType
     };
+
+    [GeneratedRegex(@"\b[A-Z0-9]{3}-[A-Z0-9]{3}$")]
+    private static partial Regex MyRegex { get; }
 }

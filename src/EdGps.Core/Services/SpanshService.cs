@@ -17,7 +17,7 @@ namespace EdGps.Core.Services;
 /// planetary ring hotspots, Odyssey bio/geo signals &amp; genuses, and stations in a single request.
 /// Complete systems are cached locally in SQLite's isolated RemoteSystemCache table.
 /// </summary>
-public sealed class SpanshService : IDisposable
+public sealed partial class SpanshService : IDisposable
 {
     private const double AuToMeters = 149_597_870_700.0;
     private const double SolarRadiusMeters = 695_700_000.0;
@@ -31,7 +31,7 @@ public sealed class SpanshService : IDisposable
     private readonly CartographyDatabase _db;
     private readonly HttpClient _http;
     private readonly SemaphoreSlim _rateGate = new(1, 1);
-    private readonly object _sweepLock = new();
+    private readonly Lock _sweepLock = new();
     private DateTime _lastRequestUtc = DateTime.MinValue;
     private DateTime _cooldownUntilUtc = DateTime.MinValue;
     private CancellationTokenSource? _activeSweepCts;
@@ -477,9 +477,9 @@ public sealed class SpanshService : IDisposable
                 continue;
 
             queried++;
-            var res = await SyncVisitedSystemAsync(sys.SystemAddress, sys.Name, onlyIfComplete: false, ct);
+            var (Found, BodiesAddedOrUpgraded, IsComplete) = await SyncVisitedSystemAsync(sys.SystemAddress, sys.Name, onlyIfComplete: false, ct);
             checkedMap[sys.SystemAddress] = DateTime.UtcNow;
-            if (res.BodiesAddedOrUpgraded > 0) filled++;
+            if (BodiesAddedOrUpgraded > 0) filled++;
         }
 
         if (queried > 0)
@@ -730,7 +730,7 @@ public sealed class SpanshService : IDisposable
                     foreach (var prop in acEl.EnumerateObject())
                     {
                         if (prop.Value.ValueKind == JsonValueKind.Number && prop.Value.TryGetDouble(out var pct))
-                            list.Add(new { Name = prop.Name, Percent = pct });
+                            list.Add(new { prop.Name, Percent = pct });
                     }
                     if (list.Count > 0) atmoCompJson = JsonSerializer.Serialize(list);
                 }
@@ -1039,7 +1039,7 @@ public sealed class SpanshService : IDisposable
     private static int? ParseStarSubclass(string? spectralClass)
     {
         if (string.IsNullOrWhiteSpace(spectralClass)) return null;
-        var m = Regex.Match(spectralClass, @"(\d+)$");
+        var m = MyRegex.Match(spectralClass);
         return m.Success && int.TryParse(m.Groups[1].Value, out var n) ? n : null;
     }
 
@@ -1063,7 +1063,7 @@ public sealed class SpanshService : IDisposable
         // White dwarfs: e.g. "White Dwarf (DA) Star" -> "DA"
         if (l.Contains("white dwarf"))
         {
-            var m = Regex.Match(s, @"\((D[A-Za-z]*)\)");
+            var m = MyRegex1.Match(s);
             if (m.Success) return m.Groups[1].Value;
             return "D";
         }
@@ -1086,12 +1086,12 @@ public sealed class SpanshService : IDisposable
         if (l.Contains("b (blue-white super giant)")) return "B_BlueWhiteSuperGiant";
 
         // Standard main-sequence & brown dwarfs: "G (White-Yellow) Star", "L (Brown dwarf) Star", etc.
-        var lead = Regex.Match(s, @"^([OBAFGKMLTY])\s*\(");
+        var lead = MyRegex2.Match(s);
         if (lead.Success) return lead.Groups[1].Value;
 
         if (!string.IsNullOrWhiteSpace(spectralClass))
         {
-            var sc = Regex.Match(spectralClass.Trim(), @"^([A-Za-z]+)");
+            var sc = MyRegex3.Match(spectralClass.Trim());
             if (sc.Success) return sc.Groups[1].Value;
         }
         return s;
@@ -1617,4 +1617,16 @@ public sealed class SpanshService : IDisposable
         _http.Dispose();
         _rateGate.Dispose();
     }
+
+    [GeneratedRegex(@"(\d+)$")]
+    private static partial Regex MyRegex { get; }
+
+    [GeneratedRegex(@"\((D[A-Za-z]*)\)")]
+    private static partial Regex MyRegex1 { get; }
+
+    [GeneratedRegex(@"^([OBAFGKMLTY])\s*\(")]
+    private static partial Regex MyRegex2 { get; }
+
+    [GeneratedRegex(@"^([A-Za-z]+)")]
+    private static partial Regex MyRegex3 { get; }
 }

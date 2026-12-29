@@ -40,24 +40,22 @@ public sealed class ActiveViewSnapshot
 /// Auto-announcements (such as system arrival) automatically check if the Twitch stream is LIVE
 /// so offline channels are never spammed, while chat commands continue working at all times.
 /// </summary>
-public sealed partial class TwitchChatService : IDisposable
+public sealed partial class TwitchChatService(CartographyDatabase db) : IDisposable
 {
     private const string DefaultTokenGenClientId = "gp762nuuoqcoxypju8c569th9wz7q5";
-
-    private readonly CartographyDatabase _db;
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(15) };
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
     private Task? _turnWatcherTask;
     private long _generation;
     private DateTime _lastTokenRefreshUtc = DateTime.UtcNow;
-    private readonly Dictionary<string, DateTime> _userCooldowns = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DateTime> _userCooldowns = [with(StringComparer.OrdinalIgnoreCase)];
     private DateTime _lastGlobalUiCommandUtc = DateTime.MinValue;
     private string? _lastGlobalUiCommandUser;
 
     // Viewer Turn-Taking Control Queue State (camera/perspective commands only; info commands stay open!)
     private sealed record QueuedControlRequest(string Sender, string Message, DateTime QueuedAtUtc);
-    private readonly object _controlLock = new();
+    private readonly Lock _controlLock = new();
     private string? _activeController;
     private DateTime? _turnStartedUtc;
     private DateTime? _idleExpiresUtc;
@@ -65,7 +63,7 @@ public sealed partial class TwitchChatService : IDisposable
     private int _activeIdleTimeoutSec = 20;
     private int _activeMaxTurnSec = 60;
     private readonly List<QueuedControlRequest> _controlQueue = [];
-    private readonly Dictionary<string, (string SystemName, DateTime SpottedAtUtc)> _lastSpottedSystemByUser = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (string SystemName, DateTime SpottedAtUtc)> _lastSpottedSystemByUser = [with(StringComparer.OrdinalIgnoreCase)];
     private DateTime _lastExternalEdsmLookupUtc = DateTime.MinValue;
     private DateTime _lastProceduralSpotUtc = DateTime.MinValue;
     private readonly SemaphoreSlim _writeLock = new(1, 1);
@@ -104,19 +102,14 @@ public sealed partial class TwitchChatService : IDisposable
         if (!m.Success) return null;
         var raw = m.Groups["sys"].Value.Trim();
         // Trim any accidental leading common English filler words before the sector name
-        raw = Regex.Replace(raw, @"^(?:check|out|visit|try|go|to|in|at|see|look|system|from|near|headed|heading)\s+", "", RegexOptions.IgnoreCase).Trim();
+        raw = MyRegex.Replace(raw, "").Trim();
         return raw.Length >= 8 ? raw : null;
-    }
-
-    public TwitchChatService(CartographyDatabase db)
-    {
-        _db = db;
     }
 
     public void Start()
     {
         Stop();
-        var cfg = _db.GetSettings().Twitch;
+        var cfg = db.GetSettings().Twitch;
         if (!cfg.Enabled || string.IsNullOrWhiteSpace(cfg.Channel))
         {
             SetStatus(false, "Disabled");
@@ -126,7 +119,7 @@ public sealed partial class TwitchChatService : IDisposable
         var myGen = Interlocked.Increment(ref _generation);
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
-        _loopTask = Task.Run(() => RunIrcLoopAsync(cfg, myGen, ct), ct);
+        _loopTask = Task.Run(() => RunIrcLoopAsync(myGen, ct), ct);
         _turnWatcherTask = Task.Run(() => RunTurnWatcherLoopAsync(myGen, ct), ct);
     }
 
@@ -164,7 +157,7 @@ public sealed partial class TwitchChatService : IDisposable
                 MaxTurnExpiresUtc = _maxTurnExpiresUtc,
                 IdleTimeoutSeconds = _activeIdleTimeoutSec,
                 MaxTurnSeconds = _activeMaxTurnSec,
-                Queue = _controlQueue.Select(q => q.Sender).ToList()
+                Queue = [.. _controlQueue.Select(q => q.Sender)]
             };
         }
     }
@@ -178,7 +171,7 @@ public sealed partial class TwitchChatService : IDisposable
         QueuedControlRequest? promoted = null;
         string? prevController;
         bool hadActive;
-        TwitchSettings cfg = _db.GetSettings().Twitch;
+        TwitchSettings cfg = db.GetSettings().Twitch;
         int idleSec = Math.Clamp(cfg.TurnIdleTimeoutSeconds, 5, 300);
         int maxSec = Math.Clamp(cfg.TurnMaxSeconds, 0, 600);
 
@@ -377,7 +370,7 @@ public sealed partial class TwitchChatService : IDisposable
     /// </summary>
     public async Task AnnounceSystemArrivalAsync(long systemAddress)
     {
-        var settings = _db.GetSettings();
+        var settings = db.GetSettings();
         var cfg = settings.Twitch;
         if (!cfg.Enabled || !cfg.AnnounceSystemArrival || !_activeCanReply || _activeWriter is null)
             return;
@@ -385,7 +378,7 @@ public sealed partial class TwitchChatService : IDisposable
         if (!await IsChannelLiveAsync(cfg))
             return;
 
-        var det = _db.GetSystemDetail(systemAddress, settings.UppercaseSuffixes);
+        var det = db.GetSystemDetail(systemAddress, settings.UppercaseSuffixes);
         if (det is null) return;
         var s = det.System;
         var starTxt = !string.IsNullOrWhiteSpace(s.PrimaryStarClass) ? $" · Class {s.PrimaryStarClass}" : "";
@@ -396,7 +389,7 @@ public sealed partial class TwitchChatService : IDisposable
 
     public async Task AnnouncePersonalRecordAsync(GalacticRecordEntry record)
     {
-        var settings = _db.GetSettings();
+        var settings = db.GetSettings();
         var cfg = settings.Twitch;
         if (!cfg.Enabled || !cfg.AnnounceSystemArrival || !_activeCanReply || _activeWriter is null)
             return;
@@ -500,7 +493,7 @@ public sealed partial class TwitchChatService : IDisposable
     /// </summary>
     public async Task<(bool Ok, string Message)> RefreshOAuthTokenAsync(CancellationToken ct = default)
     {
-        var settings = _db.GetSettings();
+        var settings = db.GetSettings();
         var cfg = settings.Twitch;
         if (string.IsNullOrWhiteSpace(cfg.RefreshToken))
             return (false, "Refresh Token is required for auto-refresh.");
@@ -562,7 +555,7 @@ public sealed partial class TwitchChatService : IDisposable
             settings.Twitch.OAuthToken = newAccess;
             if (!string.IsNullOrWhiteSpace(newRefresh))
                 settings.Twitch.RefreshToken = newRefresh;
-            await _db.SaveSettingsAsync(settings, ct);
+            await db.SaveSettingsAsync(settings, ct);
             _lastTokenRefreshUtc = DateTime.UtcNow;
 
             return (true, "Twitch OAuth access token refreshed automatically.");
@@ -573,12 +566,12 @@ public sealed partial class TwitchChatService : IDisposable
         }
     }
 
-    private async Task RunIrcLoopAsync(TwitchSettings cfg, long myGen, CancellationToken ct)
+    private async Task RunIrcLoopAsync(long myGen, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested && Interlocked.Read(ref _generation) == myGen)
         {
             // Reload latest token on each connect cycle so rotated OAuth tokens are picked up immediately
-            cfg = _db.GetSettings().Twitch;
+            var cfg = db.GetSettings().Twitch;
             var channel = cfg.Channel.Trim().TrimStart('#').ToLowerInvariant();
             var token = cfg.OAuthToken?.Trim() ?? string.Empty;
             if (!string.IsNullOrEmpty(token) && !token.StartsWith("oauth:", StringComparison.OrdinalIgnoreCase))
@@ -601,7 +594,7 @@ public sealed partial class TwitchChatService : IDisposable
                     var (refOk, _) = await RefreshOAuthTokenAsync(ct);
                     if (refOk)
                     {
-                        cfg = _db.GetSettings().Twitch;
+                        cfg = db.GetSettings().Twitch;
                         token = cfg.OAuthToken?.Trim() ?? string.Empty;
                         if (!string.IsNullOrEmpty(token) && !token.StartsWith("oauth:", StringComparison.OrdinalIgnoreCase))
                             token = $"oauth:{token}";
@@ -840,8 +833,8 @@ public sealed partial class TwitchChatService : IDisposable
             }
         }
 
-        var upper = _db.GetSettings().UppercaseSuffixes;
-        var snap = _db.GetCommanderSnapshot(upper);
+        var upper = db.GetSettings().UppercaseSuffixes;
+        var snap = db.GetCommanderSnapshot(upper);
         TerminalCommand? dispatched = null;
         string? chatReply = null;
         bool handled = true;
@@ -881,10 +874,10 @@ public sealed partial class TwitchChatService : IDisposable
             {
                 if (!string.IsNullOrWhiteSpace(arg))
                 {
-                    var localAddr = _db.FindSystemAddressByName(arg);
+                    var localAddr = db.FindSystemAddressByName(arg);
                     if (localAddr.HasValue)
                     {
-                        var det = _db.GetSystemDetail(localAddr.Value, upper);
+                        var det = db.GetSystemDetail(localAddr.Value, upper);
                         dispatched = new TerminalCommand
                         {
                             Action = "ArchiveLookup",
@@ -897,7 +890,7 @@ public sealed partial class TwitchChatService : IDisposable
                             ? $"@{sender} Opening Archive for {det.System.DisplayName} ({det.System.ScannedBodyCount}/{Math.Max(det.System.BodyCount, det.System.ScannedBodyCount)} bodies · Est. {det.System.TotalEstimatedValue:N0} cr)."
                             : $"@{sender} Opening Cartographic Archive for \"{arg}\".";
                     }
-                    else if (cfg.AllowEdsmSystemLookup && _db.GetSettings().Edsm.PublicLookupsEnabled)
+                    else if (cfg.AllowEdsmSystemLookup && db.GetSettings().Edsm.PublicLookupsEnabled)
                     {
                         var sinceLast = (DateTime.UtcNow - _lastExternalEdsmLookupUtc).TotalSeconds;
                         if (sinceLast < 20)
@@ -925,7 +918,7 @@ public sealed partial class TwitchChatService : IDisposable
                 }
                 else
                 {
-                    var st = _db.GetStats();
+                    var st = db.GetStats();
                     dispatched = new TerminalCommand { Action = "SetViewMode", ViewMode = "archive", Source = $"twitch:{sender}" };
                     chatReply = $"@{sender} Opening Cartographic Archive ({st.TotalSystems:N0} systems · {st.TotalBodies:N0} bodies · {st.TotalTerraformables:N0} terraformables). Tip: !archive <system name> to inspect a system.";
                 }
@@ -942,7 +935,7 @@ public sealed partial class TwitchChatService : IDisposable
                 }
 
                 var parsed = ParseArchiveSearchQuery(arg);
-                var res = _db.QueryArchive(parsed.Request, upper);
+                var res = db.QueryArchive(parsed.Request, upper);
                 if (res.Results.Count == 0)
                 {
                     chatReply = $"@{sender} No systems in the archive matched \"{parsed.Label}\". Try: elw, ww, ammonia, terra, bio, geo, lava, black hole, neutron, white dwarf, giant, ringed landable, phenomena.";
@@ -1005,7 +998,7 @@ public sealed partial class TwitchChatService : IDisposable
                 if (!string.IsNullOrWhiteSpace(arg) && int.TryParse(arg.TrimStart('#'), out var parsedIdx))
                     pick = Math.Clamp(parsedIdx, 1, 5);
 
-                var notables = _db.GetLatestNotableDiscoveries(limit: 5, uppercaseSuffixes: upper);
+                var notables = db.GetLatestNotableDiscoveries(limit: 5, uppercaseSuffixes: upper);
                 if (notables.Count == 0)
                 {
                     chatReply = $"@{sender} No rare worlds or freaks of nature logged in the archive yet — keep scanning!";
@@ -1067,7 +1060,7 @@ public sealed partial class TwitchChatService : IDisposable
             case "!cepheus":
             case "!about":
             {
-                var st = _db.GetStats();
+                var st = db.GetStats();
                 chatReply = $"@{sender} C.E.P.H.E.U.S. = Cartographic Exploration, Planetary Hierarchy & Exoplanet Utility Suite (by CMDR 404NyanFound) — live 3D astrophysics & E:D telemetry terminal with 30 dynamic physics phenomena, 64-bit 1:1 orbits & eclipses, and multi-inset Telemetry Plates. Archive: {st.TotalSystems:N0} sys · {st.TotalBodies:N0} bodies · {st.TotalTerraformables:N0} terra | Type !science for breakdown.";
                 break;
             }
@@ -1088,7 +1081,7 @@ public sealed partial class TwitchChatService : IDisposable
             {
                 if (snap.CurrentSystemAddress.HasValue)
                 {
-                    var det = _db.GetSystemDetail(snap.CurrentSystemAddress.Value, upper);
+                    var det = db.GetSystemDetail(snap.CurrentSystemAddress.Value, upper);
                     if (det is not null)
                     {
                         var s = det.System;
@@ -1234,11 +1227,11 @@ public sealed partial class TwitchChatService : IDisposable
                     double? parsedMY = null;
                     if (gArg.EndsWith("gy") && double.TryParse(gArg[..^2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var gy1))
                         parsedMY = gy1 * 1000.0;
-                    else if (gArg.EndsWith("g") && double.TryParse(gArg[..^1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var gy2))
+                    else if (gArg.EndsWith('g') && double.TryParse(gArg[..^1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var gy2))
                         parsedMY = gy2 * 1000.0;
                     else if (gArg.EndsWith("my") && double.TryParse(gArg[..^2], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var my1))
                         parsedMY = my1;
-                    else if (gArg.EndsWith("m") && double.TryParse(gArg[..^1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var my2))
+                    else if (gArg.EndsWith('m') && double.TryParse(gArg[..^1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var my2))
                         parsedMY = my2;
                     else if (double.TryParse(gArg, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var my3))
                         parsedMY = my3;
@@ -1315,10 +1308,10 @@ public sealed partial class TwitchChatService : IDisposable
                 // 1) Explicit system name: "!bodies Sol" -> query local archive without yanking active tab
                 if (!string.IsNullOrWhiteSpace(arg))
                 {
-                    var namedAddr = _db.FindSystemAddressByName(arg);
+                    var namedAddr = db.FindSystemAddressByName(arg);
                     if (namedAddr.HasValue)
                     {
-                        var det = _db.GetSystemDetail(namedAddr.Value, upper);
+                        var det = db.GetSystemDetail(namedAddr.Value, upper);
                         if (det is not null)
                         {
                             var list = det.Bodies.Select(ToActiveBodySummary).ToList();
@@ -1347,7 +1340,7 @@ public sealed partial class TwitchChatService : IDisposable
                 var curAddr = snap.CurrentSystemAddress;
                 if (curAddr.HasValue)
                 {
-                    var det = _db.GetSystemDetail(curAddr.Value, upper);
+                    var det = db.GetSystemDetail(curAddr.Value, upper);
                     if (det is not null)
                     {
                         dispatched = new TerminalCommand { Action = "OpenSystemMap", SystemAddress = curAddr.Value, ViewMode = "orrery", Source = $"twitch:{sender}" };
@@ -1497,7 +1490,7 @@ public sealed partial class TwitchChatService : IDisposable
 
                 if (snap.CurrentSystemAddress.HasValue)
                 {
-                    var det = _db.GetSystemDetail(snap.CurrentSystemAddress.Value, upper);
+                    var det = db.GetSystemDetail(snap.CurrentSystemAddress.Value, upper);
                     if (det is not null)
                     {
                         var prio = det.Bodies
@@ -1529,7 +1522,7 @@ public sealed partial class TwitchChatService : IDisposable
             case "!mission":
             case "!goal":
             {
-                var atlas = _db.GetExplorationAtlas(upper);
+                var atlas = db.GetExplorationAtlas(upper);
                 var activeExp = atlas.Expeditions.FirstOrDefault(e => e.Id > 0 && e.EndedAt is null)
                              ?? atlas.Expeditions.FirstOrDefault(e => e.EndedAt is null);
                 var nextQueued = atlas.MissionWaypoints.FirstOrDefault(w => w.Status == "Accepted");
@@ -1604,7 +1597,7 @@ public sealed partial class TwitchChatService : IDisposable
                     break;
                 }
 
-                var (added, msg, _) = await _db.AddMissionWaypointAsync(targetSys, sender, note, status: "Pending");
+                var (added, msg, _) = await db.AddMissionWaypointAsync(targetSys, sender, note, status: "Pending");
                 if (added)
                 {
                     OnAtlasUpdated?.Invoke();
@@ -1619,7 +1612,7 @@ public sealed partial class TwitchChatService : IDisposable
 
             case "!atlas":
             {
-                var atlas = _db.GetExplorationAtlas(upper);
+                var atlas = db.GetExplorationAtlas(upper);
                 var highlights = atlas.Records.Take(3).Select(r => $"{r.Title}: {r.ValueDisplay} ({r.SystemDisplayName})");
                 chatReply = $"@{sender} Exploration Atlas | {string.Join(" · ", highlights)} · Type !records <category> to jump straight to a record!";
                 dispatched = new TerminalCommand { Action = "SetViewMode", ViewMode = "atlas", Source = $"twitch:{sender}" };
@@ -1629,7 +1622,7 @@ public sealed partial class TwitchChatService : IDisposable
             case "!records":
             case "!record":
             {
-                var atlas = _db.GetExplorationAtlas(upper);
+                var atlas = db.GetExplorationAtlas(upper);
                 if (!string.IsNullOrWhiteSpace(arg))
                 {
                     var rec = MatchGalacticRecord(atlas.Records, arg);
@@ -1678,7 +1671,7 @@ public sealed partial class TwitchChatService : IDisposable
             case "!stats":
             case "!progress":
             {
-                var st = _db.GetStats();
+                var st = db.GetStats();
                 chatReply = $"@{sender} Archive Stats: {st.TotalSystems:N0} systems · {st.TotalBodies:N0} bodies · {st.TotalTerraformables:N0} terraformables · {st.TotalDssMapped:N0} DSS mapped · {st.TotalFirstDiscoveries:N0} 1st discoveries · Est. {st.TotalEstimatedValue:N0} cr.";
                 dispatched = new TerminalCommand { Action = "SetViewMode", ViewMode = "atlas", Source = $"twitch:{sender}" };
                 break;
@@ -1686,7 +1679,7 @@ public sealed partial class TwitchChatService : IDisposable
 
             case "!unsold":
             {
-                var unsold = _db.GetUnsoldCartographicsSummary();
+                var unsold = db.GetUnsoldCartographicsSummary();
                 chatReply = $"@{sender} Unsold Cartographics: {unsold.UnsoldEstimatedValue:N0} cr across {unsold.UnsoldSystemsCount} systems ({unsold.UnsoldTerraformablesCount} terraformables).";
                 dispatched = new TerminalCommand { Action = "SetViewMode", ViewMode = "atlas", Source = $"twitch:{sender}" };
                 break;
@@ -1696,7 +1689,7 @@ public sealed partial class TwitchChatService : IDisposable
             {
                 if (snap.CurrentSystemAddress.HasValue)
                 {
-                    var det = _db.GetSystemDetail(snap.CurrentSystemAddress.Value, upper);
+                    var det = db.GetSystemDetail(snap.CurrentSystemAddress.Value, upper);
                     if (det is not null)
                     {
                         var s = det.System;
@@ -1717,7 +1710,7 @@ public sealed partial class TwitchChatService : IDisposable
                 {
                     if (snap.CurrentSystemAddress.HasValue)
                     {
-                        var det = _db.GetSystemDetail(snap.CurrentSystemAddress.Value, upper);
+                        var det = db.GetSystemDetail(snap.CurrentSystemAddress.Value, upper);
                         dispatched = new TerminalCommand
                         {
                             Action = "OpenSystemMap",
@@ -1736,17 +1729,17 @@ public sealed partial class TwitchChatService : IDisposable
                     break;
                 }
 
-                var addr = _db.FindSystemAddressByName(arg);
+                var addr = db.FindSystemAddressByName(arg);
                 if (addr.HasValue)
                 {
-                    var det = _db.GetSystemDetail(addr.Value, upper);
+                    var det = db.GetSystemDetail(addr.Value, upper);
                     dispatched = new TerminalCommand { Action = "FocusSystem", SystemAddress = addr.Value, SystemName = det?.System.Name, Source = $"twitch:{sender}" };
                     if (det is not null)
                         chatReply = $"@{sender} {det.System.DisplayName}: {det.System.ScannedBodyCount}/{Math.Max(det.System.BodyCount, det.System.ScannedBodyCount)} bodies, {det.System.TerraformableCount} terraformables, Est. {det.System.TotalEstimatedValue:N0} cr.";
                 }
                 else
                 {
-                    if (cfg.AllowEdsmSystemLookup && _db.GetSettings().Edsm.PublicLookupsEnabled)
+                    if (cfg.AllowEdsmSystemLookup && db.GetSettings().Edsm.PublicLookupsEnabled)
                     {
                         var sinceLast = (DateTime.UtcNow - _lastExternalEdsmLookupUtc).TotalSeconds;
                         if (sinceLast < 20)
@@ -1818,7 +1811,7 @@ public sealed partial class TwitchChatService : IDisposable
                 var curAddr = snap.CurrentSystemAddress;
                 if (curAddr.HasValue)
                 {
-                    var det = _db.GetSystemDetail(curAddr.Value, upper);
+                    var det = db.GetSystemDetail(curAddr.Value, upper);
                     var matchBody = det?.Bodies.FirstOrDefault(b =>
                         b.DisplaySuffix.Equals(arg, StringComparison.OrdinalIgnoreCase) ||
                         b.DisplayName.Equals(arg, StringComparison.OrdinalIgnoreCase) ||
@@ -2028,20 +2021,20 @@ public sealed partial class TwitchChatService : IDisposable
             OnControlStateChanged?.Invoke(GetControlStateSnapshot());
         }
 
-        var localAddr = _db.FindSystemAddressByName(sysName);
-        if (!localAddr.HasValue && (!cfg.AllowEdsmSystemLookup || !_db.GetSettings().Edsm.PublicLookupsEnabled))
+        var localAddr = db.FindSystemAddressByName(sysName);
+        if (!localAddr.HasValue && (!cfg.AllowEdsmSystemLookup || !db.GetSettings().Edsm.PublicLookupsEnabled))
             return;
 
         _lastProceduralSpotUtc = now;
         _lastSpottedSystemByUser[sender] = (sysName, now);
 
-        var upper = _db.GetSettings().UppercaseSuffixes;
+        var upper = db.GetSettings().UppercaseSuffixes;
         string displayLabel = sysName;
         TerminalCommand cmd;
 
         if (localAddr.HasValue)
         {
-            var det = _db.GetSystemDetail(localAddr.Value, upper);
+            var det = db.GetSystemDetail(localAddr.Value, upper);
             displayLabel = det?.System.DisplayName ?? sysName;
             cmd = new TerminalCommand
             {
@@ -2226,8 +2219,8 @@ public sealed partial class TwitchChatService : IDisposable
         }
 
         // Deduplicate lists cleanly
-        req.StarClasses = req.StarClasses.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        req.BodyTypes = req.BodyTypes.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        req.StarClasses = [.. req.StarClasses.Distinct(StringComparer.OrdinalIgnoreCase)];
+        req.BodyTypes = [.. req.BodyTypes.Distinct(StringComparer.OrdinalIgnoreCase)];
 
         if (freeText.Count > 0)
         {
@@ -2307,4 +2300,7 @@ public sealed partial class TwitchChatService : IDisposable
         Stop();
         _http.Dispose();
     }
+
+    [GeneratedRegex(@"^(?:check|out|visit|try|go|to|in|at|see|look|system|from|near|headed|heading)\s+", RegexOptions.IgnoreCase, "en-GB")]
+    private static partial Regex MyRegex { get; }
 }

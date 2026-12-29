@@ -384,11 +384,11 @@ public sealed class DiscordIntegrationService : IDisposable
                             : string.Empty,
                         color = 0xFF2E4C,
                         fields = includeDescription
-                            ? new[]
-                            {
+                            ?
+                            [
                                 new { name = "System", value = locationLabel, inline = true },
                                 new { name = "Commander", value = commanderName, inline = true }
-                            }
+                            ]
                             : Array.Empty<object>(),
                         image = new { url = $"attachment://{fileName}" },
                         footer = new { text = "C.E.P.H.E.U.S. Deep Space Telemetry Plate // by 404NyanFound" },

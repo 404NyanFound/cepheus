@@ -89,9 +89,8 @@ public sealed partial class CartographyDatabase
                 }
             }
 
-            using (var bCmd = conn.CreateCommand())
-            {
-                bCmd.CommandText = """
+            using var bCmd = conn.CreateCommand();
+            bCmd.CommandText = """
                     SELECT SystemAddress, BodyId, Name, Category, SubType, TerraformState,
                            COALESCE(Landable, 0), Atmosphere, AtmosphereType, Volcanism,
                            FirstDiscoveredByCmdr, IsMappedByCmdr, EstimatedCurrentValue, DistanceFromArrivalLS,
@@ -99,32 +98,31 @@ public sealed partial class CartographyDatabase
                     FROM Bodies
                     ORDER BY SystemAddress ASC, BodyId ASC;
                     """;
-                using var br = bCmd.ExecuteReader();
-                while (br.Read())
+            using var br = bCmd.ExecuteReader();
+            while (br.Read())
+            {
+                var addr = br.GetInt64(0);
+                if (!bodiesBySystem.TryGetValue(addr, out var list))
                 {
-                    var addr = br.GetInt64(0);
-                    if (!bodiesBySystem.TryGetValue(addr, out var list))
-                    {
-                        list = [];
-                        bodiesBySystem[addr] = list;
-                    }
-                    list.Add((
-                        br.GetInt32(1),
-                        br.GetString(2),
-                        br.GetString(3),
-                        br.IsDBNull(4) ? null : br.GetString(4),
-                        br.IsDBNull(5) ? null : br.GetString(5),
-                        br.GetInt32(6) == 1,
-                        br.IsDBNull(7) ? null : br.GetString(7),
-                        br.IsDBNull(8) ? null : br.GetString(8),
-                        br.IsDBNull(9) ? null : br.GetString(9),
-                        br.GetInt32(10) == 1,
-                        br.GetInt32(11) == 1,
-                        br.GetInt64(12),
-                        br.IsDBNull(13) ? null : br.GetDouble(13),
-                        br.IsDBNull(14) ? null : br.GetDouble(14)
-                    ));
+                    list = [];
+                    bodiesBySystem[addr] = list;
                 }
+                list.Add((
+                    br.GetInt32(1),
+                    br.GetString(2),
+                    br.GetString(3),
+                    br.IsDBNull(4) ? null : br.GetString(4),
+                    br.IsDBNull(5) ? null : br.GetString(5),
+                    br.GetInt32(6) == 1,
+                    br.IsDBNull(7) ? null : br.GetString(7),
+                    br.IsDBNull(8) ? null : br.GetString(8),
+                    br.IsDBNull(9) ? null : br.GetString(9),
+                    br.GetInt32(10) == 1,
+                    br.GetInt32(11) == 1,
+                    br.GetInt64(12),
+                    br.IsDBNull(13) ? null : br.GetDouble(13),
+                    br.IsDBNull(14) ? null : br.GetDouble(14)
+                ));
             }
         }
 
@@ -166,13 +164,13 @@ public sealed partial class CartographyDatabase
             // Collect star classes in system
             var starClasses = new List<string>();
             int starCount = 0;
-            foreach (var b in bodies)
+            foreach (var (BodyId, Name, Category, SubType, Terra, Landable, Atmo, AtmoType, Volc, FirstDisc, IsMapped, EstVal, DistLs, TempK) in bodies)
             {
-                if (b.Category.Equals("Star", StringComparison.OrdinalIgnoreCase))
+                if (Category.Equals("Star", StringComparison.OrdinalIgnoreCase))
                 {
                     starCount++;
-                    if (!string.IsNullOrWhiteSpace(b.SubType) && !starClasses.Contains(b.SubType, StringComparer.OrdinalIgnoreCase))
-                        starClasses.Add(b.SubType);
+                    if (!string.IsNullOrWhiteSpace(SubType) && !starClasses.Contains(SubType, StringComparer.OrdinalIgnoreCase))
+                        starClasses.Add(SubType);
                 }
             }
             if (starClasses.Count == 0 && !string.IsNullOrWhiteSpace(sys.PrimaryStarClass))
@@ -202,18 +200,18 @@ public sealed partial class CartographyDatabase
             if (bodyFilters.Count > 0)
             {
                 var matchedFilterTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var b in bodies)
+                foreach (var (BodyId, Name, Category, SubType, Terra, Landable, Atmo, AtmoType, Volc, FirstDisc, IsMapped, EstVal, DistLs, TempK) in bodies)
                 {
-                    if (b.Category is "Belt" or "Barycenter") continue;
-                    bool isRinged = ringedBodies.Contains((sys.SystemAddress, b.BodyId));
-                    bool hasScannedRing = scannedRingBodies.Contains((sys.SystemAddress, b.BodyId));
-                    ringHotspotsByBody.TryGetValue((sys.SystemAddress, b.BodyId), out var bHotspots);
-                    int bioCount = bioSignalsByBody.GetValueOrDefault((sys.SystemAddress, b.BodyId));
-                    int geoCount = geoSignalsByBody.GetValueOrDefault((sys.SystemAddress, b.BodyId));
+                    if (Category is "Belt" or "Barycenter") continue;
+                    bool isRinged = ringedBodies.Contains((sys.SystemAddress, BodyId));
+                    bool hasScannedRing = scannedRingBodies.Contains((sys.SystemAddress, BodyId));
+                    ringHotspotsByBody.TryGetValue((sys.SystemAddress, BodyId), out var bHotspots);
+                    int bioCount = bioSignalsByBody.GetValueOrDefault((sys.SystemAddress, BodyId));
+                    int geoCount = geoSignalsByBody.GetValueOrDefault((sys.SystemAddress, BodyId));
                     var tags = new List<string>();
                     foreach (var bf in bodyFilters)
                     {
-                        if (MatchesBodyFilter(bf, b.Category, b.SubType, b.Terra, b.Landable, b.Atmo, b.AtmoType, b.Volc, isRinged, hasScannedRing, bHotspots, bioCount, geoCount, b.TempK))
+                        if (MatchesBodyFilter(bf, Category, SubType, Terra, Landable, Atmo, AtmoType, Volc, isRinged, hasScannedRing, bHotspots, bioCount, geoCount, TempK))
                         {
                             matchedFilterTypes.Add(bf);
                             tags.Add(bf == "bio" ? $"{bioCount}× BIO" : bf == "geo" ? $"{geoCount}× GEO" : FormatBodyFilterTag(bf));
@@ -221,9 +219,9 @@ public sealed partial class CartographyDatabase
                     }
                     if (tags.Count > 0 && bHotspots is { Count: > 0 } && (bodyFilters.Contains("tritium") || bodyFilters.Contains("ring_hotspot") || bodyFilters.Contains("ring_scanned")))
                     {
-                        foreach (var hh in bHotspots.OrderByDescending(x => x.Count).Take(2))
+                        foreach (var (SignalType, LocalizedName, Count) in bHotspots.OrderByDescending(x => x.Count).Take(2))
                         {
-                            var lbl = $"{hh.Count}× {hh.LocalizedName.ToUpperInvariant()}";
+                            var lbl = $"{Count}× {LocalizedName.ToUpperInvariant()}";
                             if (!tags.Contains(lbl)) tags.Add(lbl);
                         }
                     }
@@ -232,16 +230,16 @@ public sealed partial class CartographyDatabase
                     {
                         matchingBodyHits.Add(new ArchiveBodyHit
                         {
-                            BodyId = b.BodyId,
-                            DisplayName = NameFormatter.FormatFullBodyDisplayName(b.Name, sys.Name, uppercaseSuffixes),
-                            DisplaySuffix = NameFormatter.ExtractBodySuffix(b.Name, sys.Name, uppercaseSuffixes),
-                            Category = b.Category,
-                            SubType = b.SubType,
-                            TerraformState = b.Terra,
-                            EstimatedCurrentValue = b.EstVal,
-                            IsMappedByCmdr = b.IsMapped,
-                            FirstDiscoveredByCmdr = b.FirstDisc,
-                            DistanceFromArrivalLS = b.DistLs,
+                            BodyId = BodyId,
+                            DisplayName = NameFormatter.FormatFullBodyDisplayName(Name, sys.Name, uppercaseSuffixes),
+                            DisplaySuffix = NameFormatter.ExtractBodySuffix(Name, sys.Name, uppercaseSuffixes),
+                            Category = Category,
+                            SubType = SubType,
+                            TerraformState = Terra,
+                            EstimatedCurrentValue = EstVal,
+                            IsMappedByCmdr = IsMapped,
+                            FirstDiscoveredByCmdr = FirstDisc,
+                            DistanceFromArrivalLS = DistLs,
                             Tags = tags
                         });
                     }
@@ -259,40 +257,40 @@ public sealed partial class CartographyDatabase
             else
             {
                 // Highlight notable/high-value bodies AND explicitly matched star classes when querying by star class or value alone
-                foreach (var b in bodies)
+                foreach (var (BodyId, Name, Category, SubType, Terra, Landable, Atmo, AtmoType, Volc, FirstDisc, IsMapped, EstVal, DistLs, TempK) in bodies)
                 {
-                    if (b.Category is "Belt" or "Barycenter") continue;
-                    bool matchedStarBody = b.Category == "Star" && starFilters.Count > 0 && !string.IsNullOrWhiteSpace(b.SubType) &&
-                                           starFilters.Any(sf => sf != "multi_star" && MatchesStarFilter(sf, [b.SubType!], 1));
-                    if (!matchedStarBody && !NameFormatter.IsHighValueBody(b.Category, b.SubType, b.Terra)) continue;
+                    if (Category is "Belt" or "Barycenter") continue;
+                    bool matchedStarBody = Category == "Star" && starFilters.Count > 0 && !string.IsNullOrWhiteSpace(SubType) &&
+                                           starFilters.Any(sf => sf != "multi_star" && MatchesStarFilter(sf, [SubType!], 1));
+                    if (!matchedStarBody && !NameFormatter.IsHighValueBody(Category, SubType, Terra)) continue;
                     var tags = new List<string>();
-                    var st = (b.SubType ?? string.Empty).ToLowerInvariant();
+                    var st = (SubType ?? string.Empty).ToLowerInvariant();
                     if (st.Contains("earthlike")) tags.Add("ELW");
                     else if (st.Contains("water world")) tags.Add("WW");
                     else if (st.Contains("ammonia")) tags.Add("AMMONIA");
-                    if (!string.IsNullOrWhiteSpace(b.Terra)) tags.Add("TERRA");
-                    if (b.Category == "Star")
+                    if (!string.IsNullOrWhiteSpace(Terra)) tags.Add("TERRA");
+                    if (Category == "Star")
                     {
-                        var sc = NameFormatter.ClassifyStarCategory(b.SubType);
+                        var sc = NameFormatter.ClassifyStarCategory(SubType);
                         if (sc == "BlackHole") tags.Add("BLACK HOLE");
                         else if (sc == "NeutronStar") tags.Add("NEUTRON");
                         else if (sc == "WhiteDwarf") tags.Add("WHITE DWARF");
                         else if (sc == "WolfRayet") tags.Add("WOLF-RAYET");
                         else if (sc is "Giant" or "SuperGiant" or "CarbonStar") tags.Add("GIANT");
-                        else if (matchedStarBody && !string.IsNullOrWhiteSpace(b.SubType)) tags.Add($"CLASS {b.SubType.ToUpperInvariant()}");
+                        else if (matchedStarBody && !string.IsNullOrWhiteSpace(SubType)) tags.Add($"CLASS {SubType.ToUpperInvariant()}");
                     }
                     matchingBodyHits.Add(new ArchiveBodyHit
                     {
-                        BodyId = b.BodyId,
-                        DisplayName = NameFormatter.FormatFullBodyDisplayName(b.Name, sys.Name, uppercaseSuffixes),
-                        DisplaySuffix = NameFormatter.ExtractBodySuffix(b.Name, sys.Name, uppercaseSuffixes),
-                        Category = b.Category,
-                        SubType = b.SubType,
-                        TerraformState = b.Terra,
-                        EstimatedCurrentValue = b.EstVal,
-                        IsMappedByCmdr = b.IsMapped,
-                        FirstDiscoveredByCmdr = b.FirstDisc,
-                        DistanceFromArrivalLS = b.DistLs,
+                        BodyId = BodyId,
+                        DisplayName = NameFormatter.FormatFullBodyDisplayName(Name, sys.Name, uppercaseSuffixes),
+                        DisplaySuffix = NameFormatter.ExtractBodySuffix(Name, sys.Name, uppercaseSuffixes),
+                        Category = Category,
+                        SubType = SubType,
+                        TerraformState = Terra,
+                        EstimatedCurrentValue = EstVal,
+                        IsMappedByCmdr = IsMapped,
+                        FirstDiscoveredByCmdr = FirstDisc,
+                        DistanceFromArrivalLS = DistLs,
                         Tags = tags
                     });
                 }
@@ -316,7 +314,7 @@ public sealed partial class CartographyDatabase
             {
                 System = sys,
                 DistanceFromShip = distFromShip,
-                MatchingBodies = matchingBodyHits.OrderByDescending(b => b.EstimatedCurrentValue).Take(12).ToList(),
+                MatchingBodies = [.. matchingBodyHits.OrderByDescending(b => b.EstimatedCurrentValue).Take(12)],
                 StarClassesInSystem = starClasses,
                 MatchReasons = reasons
             });
@@ -338,7 +336,7 @@ public sealed partial class CartographyDatabase
             DataSource = "local",
             TotalMatchingSystems = hits.Count,
             TotalMatchingBodies = totalMatchingBodies,
-            Results = ordered.Take(limit).ToList()
+            Results = [.. ordered.Take(limit)]
         };
     }
 
@@ -566,12 +564,12 @@ public sealed partial class CartographyDatabase
         }
 
         // 3) Evaluate each visited system chronologically (newest -> oldest) and pick its single coolest standout
-        foreach (var sys in recentSystems)
+        foreach (var (Addr, Name, DistSol, LastVisited, HasNsp) in recentSystems)
         {
             LatestNotableDiscovery? bestInSys = null;
-            var sysDisplay = NameFormatter.FormatSystemName(sys.Name, uppercaseSuffixes);
+            var sysDisplay = NameFormatter.FormatSystemName(Name, uppercaseSuffixes);
 
-            if (bodiesBySys.TryGetValue(sys.Addr, out var bodies))
+            if (bodiesBySys.TryGetValue(Addr, out var bodies))
             {
                 foreach (var b in bodies)
                 {
@@ -717,14 +715,14 @@ public sealed partial class CartographyDatabase
                     {
                         bestInSys = new LatestNotableDiscovery
                         {
-                            SystemAddress = sys.Addr,
-                            SystemName = sys.Name,
+                            SystemAddress = Addr,
+                            SystemName = Name,
                             SystemDisplayName = sysDisplay,
-                            DistanceFromSol = sys.DistSol,
-                            LastVisitedAt = sys.LastVisited,
+                            DistanceFromSol = DistSol,
+                            LastVisitedAt = LastVisited,
                             BodyId = b.BodyId,
                             BodyName = b.Name,
-                            BodyDisplayName = NameFormatter.FormatFullBodyDisplayName(b.Name, sys.Name, uppercaseSuffixes),
+                            BodyDisplayName = NameFormatter.FormatFullBodyDisplayName(b.Name, Name, uppercaseSuffixes),
                             BodySubType = b.SubType,
                             FirstDiscoveredByCmdr = b.FirstDisc,
                             EstimatedValue = Math.Max(b.CurVal, b.PotVal),
@@ -736,7 +734,7 @@ public sealed partial class CartographyDatabase
                 }
             }
 
-            if (sys.HasNsp)
+            if (HasNsp)
             {
                 if (bestInSys is not null)
                 {
@@ -748,13 +746,13 @@ public sealed partial class CartographyDatabase
                 {
                     bestInSys = new LatestNotableDiscovery
                     {
-                        SystemAddress = sys.Addr,
-                        SystemName = sys.Name,
+                        SystemAddress = Addr,
+                        SystemName = Name,
                         SystemDisplayName = sysDisplay,
-                        DistanceFromSol = sys.DistSol,
-                        LastVisitedAt = sys.LastVisited,
+                        DistanceFromSol = DistSol,
+                        LastVisitedAt = LastVisited,
                         BodyId = null,
-                        BodyName = sys.Name,
+                        BodyName = Name,
                         BodyDisplayName = sysDisplay,
                         BodySubType = "Notable Stellar Phenomena",
                         FirstDiscoveredByCmdr = false,

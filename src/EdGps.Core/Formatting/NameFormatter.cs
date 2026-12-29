@@ -8,10 +8,11 @@ public static partial class NameFormatter
     [GeneratedRegex(@"\b([a-z]\d+(?:-\d+)?)\b", RegexOptions.Compiled)]
     private static partial Regex ProceduralMassCodeRegex();
 
-    private static readonly HashSet<string> ScoopableClasses = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly HashSet<string> ScoopableClasses =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "O", "B", "A", "F", "G", "K", "M"
-    };
+    ];
 
     public static string FormatSystemName(string? rawName, bool uppercaseSuffixes = true)
     {

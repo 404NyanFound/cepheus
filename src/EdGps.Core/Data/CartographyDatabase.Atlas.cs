@@ -414,7 +414,7 @@ public sealed partial class CartographyDatabase
         return new SurvivalMaterialsSummary
         {
             UpdatedAt = blob?.UpdatedAt,
-            RawMaterials = rawList.OrderByDescending(m => m.Count).ToList(),
+            RawMaterials = [.. rawList.OrderByDescending(m => m.Count)],
             SynthesisRecipes = recipes,
             LowCriticalMaterials = lowCrit
         };
@@ -915,14 +915,14 @@ public sealed partial class CartographyDatabase
             double bestScore = -1;
             for (int i = 0; i < remaining.Count; i++)
             {
-                var c = remaining[i];
+                var (Name, X, Y, Z) = remaining[i];
                 double minDistSq = double.MaxValue;
                 for (int j = 0; j < kept.Count; j++)
                 {
                     var k = kept[j];
-                    double dx = c.X - k.X;
-                    double dy = c.Y - k.Y;
-                    double dz = c.Z - k.Z;
+                    double dx = X - k.X;
+                    double dy = Y - k.Y;
+                    double dz = Z - k.Z;
                     double d2 = dx * dx + dy * dy + dz * dz;
                     if (d2 < minDistSq) minDistSq = d2;
                 }
@@ -939,12 +939,12 @@ public sealed partial class CartographyDatabase
         }
 
         // Delete excess dynamic anchors beyond the cap
-        foreach (var drop in remaining)
+        foreach (var (Name, X, Y, Z) in remaining)
         {
             using var del = conn.CreateCommand();
             del.Transaction = tx;
             del.CommandText = "DELETE FROM EdsmAnchors WHERE Name = $name COLLATE NOCASE AND IsCanonical = 0;";
-            del.Parameters.AddWithValue("$name", drop.Name);
+            del.Parameters.AddWithValue("$name", Name);
             del.ExecuteNonQuery();
         }
     }
@@ -958,7 +958,7 @@ public sealed partial class CartographyDatabase
         var now = DateTime.UtcNow.ToString("O");
         await ExecuteWriteTransactionAsync((conn, tx) =>
         {
-            foreach (var u in list)
+            foreach (var (Name, ConfirmedLocked, X, Y, Z) in list)
             {
                 using var cmd = conn.CreateCommand();
                 cmd.Transaction = tx;
@@ -971,12 +971,12 @@ public sealed partial class CartographyDatabase
                         Z = COALESCE($z, Z)
                     WHERE Name = $name COLLATE NOCASE AND IsCanonical = 0;
                     """;
-                cmd.Parameters.AddWithValue("$name", u.Name);
-                cmd.Parameters.AddWithValue("$locked", u.ConfirmedLocked ? 1 : 0);
+                cmd.Parameters.AddWithValue("$name", Name);
+                cmd.Parameters.AddWithValue("$locked", ConfirmedLocked ? 1 : 0);
                 cmd.Parameters.AddWithValue("$now", now);
-                cmd.Parameters.AddWithValue("$x", u.X.HasValue ? u.X.Value : DBNull.Value);
-                cmd.Parameters.AddWithValue("$y", u.Y.HasValue ? u.Y.Value : DBNull.Value);
-                cmd.Parameters.AddWithValue("$z", u.Z.HasValue ? u.Z.Value : DBNull.Value);
+                cmd.Parameters.AddWithValue("$x", X.HasValue ? X.Value : DBNull.Value);
+                cmd.Parameters.AddWithValue("$y", Y.HasValue ? Y.Value : DBNull.Value);
+                cmd.Parameters.AddWithValue("$z", Z.HasValue ? Z.Value : DBNull.Value);
                 cmd.ExecuteNonQuery();
             }
         }, ct);
@@ -1158,10 +1158,9 @@ public sealed partial class CartographyDatabase
 
     public List<StarSystemSummary> GetIncompleteSystems(int limit = 20)
     {
-        return GetGalaxySystems(false)
+        return [.. GetGalaxySystems(false)
             .Where(s => !s.AllBodiesFound && (s.BodyCount == 0 || s.ScannedBodyCount < s.BodyCount))
-            .Take(limit)
-            .ToList();
+            .Take(limit)];
     }
 
     public List<CartoSnapshotRecord> GetCartoSnapshots(bool uppercaseSuffixes = true, int limit = 2000)
@@ -1369,13 +1368,11 @@ public sealed partial class CartographyDatabase
                 sel.Parameters.AddWithValue("$id", id);
                 filePath = sel.ExecuteScalar() as string;
             }
-            using (var del = conn.CreateCommand())
-            {
-                del.Transaction = tx;
-                del.CommandText = "DELETE FROM CartoSnapshots WHERE Id = $id;";
-                del.Parameters.AddWithValue("$id", id);
-                del.ExecuteNonQuery();
-            }
+            using var del = conn.CreateCommand();
+            del.Transaction = tx;
+            del.CommandText = "DELETE FROM CartoSnapshots WHERE Id = $id;";
+            del.Parameters.AddWithValue("$id", id);
+            del.ExecuteNonQuery();
         }, ct);
 
         if (!string.IsNullOrWhiteSpace(filePath) && File.Exists(filePath))

@@ -23,17 +23,18 @@ public sealed class EddnService : IDisposable
     private const string RelayEndpoint = "tcp://eddn.edcd.io:9500";
     private const string UploadEndpoint = "https://eddn.edcd.io:4430/upload/";
 
-    private static readonly HashSet<string> ForbiddenPersonalKeys = new(StringComparer.OrdinalIgnoreCase)
-    {
+    private static readonly HashSet<string> ForbiddenPersonalKeys =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "ActiveFine", "CockpitBreach", "BoostUsed", "FuelLevel", "FuelUsed", "JumpDist",
         "Latitude", "Longitude", "Wanted", "MyReputation", "SquadronFaction", "Happiest",
         "HomeSystem", "Multicrew", "OnFoot", "Taxi", "Dropship", "Factions", "SystemFaction"
-    };
+    ];
 
     private readonly CartographyDatabase _db;
     private readonly EdsmService _edsm;
     private readonly HttpClient _http;
-    private readonly object _stateLock = new();
+    private readonly Lock _stateLock = new();
     private readonly Queue<EddnBlip> _recentBlips = new();
     private readonly Queue<DateTime> _rxWindowUtc = new();
     private readonly Queue<DateTime> _txWindowUtc = new();
@@ -61,9 +62,9 @@ public sealed class EddnService : IDisposable
     private (double X, double Y, double Z, double DistSol)? _cachedCmdrPos;
     private long? _cachedCurrentSystemAddress;
     private HashSet<long> _cachedIncompleteAddresses = [];
-    private HashSet<string> _selfUploaderIds = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<long, DateTime> _recentSelfAddresses = new();
-    private readonly Dictionary<string, DateTime> _recentSelfNames = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _selfUploaderIds = [with(StringComparer.OrdinalIgnoreCase)];
+    private readonly Dictionary<long, DateTime> _recentSelfAddresses = [];
+    private readonly Dictionary<string, DateTime> _recentSelfNames = [with(StringComparer.OrdinalIgnoreCase)];
 
     /// <summary>
     /// Records the local commander's own live jumps/scans so EDDN never triggers a self-echo proximity alert
@@ -395,7 +396,7 @@ public sealed class EddnService : IDisposable
                 var planetClass = msg.TryGetProperty("PlanetClass", out var pcp) ? pcp.GetString() : null;
                 var terra = msg.TryGetProperty("TerraformState", out var tfp) ? tfp.GetString() : null;
 
-                if (starType is "H" or "SupermassiveBlackHole" or "N" || (starType?.StartsWith("W") == true))
+                if (starType is "H" or "SupermassiveBlackHole" or "N" || (starType?.StartsWith('W') == true))
                 {
                     kind = "exotic";
                     detail = starType == "H" || starType == "SupermassiveBlackHole" ? "Black Hole" : starType == "N" ? "Neutron Star" : $"Wolf-Rayet ({starType})";
@@ -908,8 +909,8 @@ public sealed class EddnService : IDisposable
                 var filled = await _edsm.GapFillSingleSystemAsync(
                     systemName,
                     systemAddress,
-                    ct,
-                    reason: $"EDDN AllBodiesFound: {systemName}");
+                    reason: $"EDDN AllBodiesFound: {systemName}",
+                    ct: ct);
                 if (filled)
                 {
                     Interlocked.Increment(ref _gapFillsCompleted);
