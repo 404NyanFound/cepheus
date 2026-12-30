@@ -912,11 +912,13 @@ export function detectAstrophysicalInteractions(bodies: BodyRecord[]): Astrophys
       });
     }
 
-    // #13 MAGNETAR TWISTED MAGNETOSPHERE (Young <= 60 MY or Magnetically-Braked Slow-Spinning Neutron Star >= 1.5s)
+    // #13 MAGNETAR TWISTED MAGNETOSPHERE (McGill Catalog / Kaspi & Beloborodov 2017 regime:
+    //     young magnetically-braked remnant <= 20 MY with P >= 1.5s, slow + crust-heated P >= 3.5s & T >= 4.0M K, or extreme SGR/AXP P >= 6.0s)
     // #26 PULSAR WIND NEBULA (Chandra Crab/Vela-class equatorial termination shock torus on Millisecond / Young Pulsars!)
     if (isNeutronBody(s)) {
       const ageMy = s.ageMY ?? 9999;
       const absRot = Math.abs(s.rotationPeriod ?? 0);
+      const tempK = s.surfaceTemperature ?? 0;
       if ((absRot > 0 && absRot < 0.08) || (ageMy > 0 && ageMy < 250)) {
         const spinHz = absRot > 0 ? 1 / absRot : 20;
         const spinLabel = spinHz >= 10 ? `${spinHz.toFixed(0)} Hz` : `${(absRot * 1000).toFixed(1)} ms`;
@@ -945,9 +947,23 @@ export function detectAstrophysicalInteractions(bodies: BodyRecord[]): Astrophys
           intensity: pwnIntensity
         });
       }
-      if ((ageMy > 0 && ageMy <= 60) || absRot >= 1.5) {
-        const bField = ageMy <= 20 ? '~10¹⁵ G' : '~4×10¹⁴ G';
-        const magIntensity = ageMy <= 20 ? 1.0 : ageMy <= 60 ? 0.80 : Math.min(0.88, Math.max(0.35, 0.48 + (absRot - 1.5) * 0.14));
+      const isYoungBrakedMagnetar = ageMy > 0 && ageMy <= 20 && absRot >= 1.5;
+      const isHotSlowMagnetar = absRot >= 3.5 && tempK >= 4_000_000;
+      const isUltraSlowSgr = absRot >= 6.0;
+      if (isYoungBrakedMagnetar || isHotSlowMagnetar || isUltraSlowSgr) {
+        const bField =
+          isYoungBrakedMagnetar || isUltraSlowSgr
+            ? '~10¹⁵ G'
+            : absRot >= 4.5
+              ? '~5×10¹⁴ G'
+              : '~2×10¹⁴ G';
+        const magIntensity = isYoungBrakedMagnetar
+          ? 1.0
+          : Math.min(1.0, Math.max(0.55, 0.55 + ((absRot - 3.5) / 5.0) * 0.35 + (tempK >= 6_000_000 ? 0.1 : 0)));
+        const tempLabel = tempK >= 1_000_000 ? `${(tempK / 1_000_000).toFixed(2)}M K` : `${Math.round(tempK).toLocaleString()} K`;
+        const diagNote = isYoungBrakedMagnetar
+          ? `${ageMy.toFixed(0)} MY remnant · ${absRot.toFixed(2)}s spin`
+          : `${absRot.toFixed(2)}s magnetically-braked spin · ${tempLabel} ohmic-heated crust`;
         results.push({
           id: `magnetar:${s.bodyId}`,
           kind: 'magnetar_field',
@@ -956,8 +972,8 @@ export function detectAstrophysicalInteractions(bodies: BodyRecord[]): Astrophys
           primaryBody: s,
           secondaryBody: s,
           title: `MAGNETAR MAGNETOSPHERE (${sTag})`,
-          badge: '👑 MAGNETAR · 10¹⁵ G',
-          summary: `Ultra-magnetized neutron star ${sTag} (${bField}) twists its dipole magnetic loops into a stressed magnetosphere prone to giant crust-quake X-ray flares.`,
+          badge: `👑 MAGNETAR · ${bField}`,
+          summary: `Ultra-magnetized neutron star ${sTag} (${bField}; ${diagNote}) twists its dipole magnetic loops into a stressed magnetosphere prone to giant crust-quake X-ray flares.`,
           separationM: getPhysicalRadiusM(s) * 12,
           orbitalPeriodSec: s.rotationPeriod ?? null,
           rocheLobeRadiusM: null,
