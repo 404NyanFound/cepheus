@@ -6,7 +6,7 @@
     <RootNamespace>EdGps.Core</RootNamespace>
     <Authors>404NyanFound</Authors>
     <Product>Elite: Dangerous | Galactic Positioning System</Product>
-    <Version>2.1.0</Version>
+    <Version>2.2.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
