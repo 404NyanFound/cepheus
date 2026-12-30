@@ -793,6 +793,16 @@ export function computeGenesisForecast(input: GenesisForecastInput): GenesisFore
   const isRemnant = primaryStar ? isCompactRemnantBody(primaryStar) : false;
   const isEvolved = primaryStar ? isEvolvedGiantStar(primaryStar) : false;
   const isPreMs = primaryStar ? isPreMainSequenceStar(primaryStar) : false;
+  const earlyMsLifetimeMY = primaryStar ? estimateMainSequenceLifetimeMY(primaryStar) : null;
+  const msAgeFraction =
+    earlyMsLifetimeMY != null && earlyMsLifetimeMY > 0 && systemAgeMY != null
+      ? systemAgeMY / earlyMsLifetimeMY
+      : 0;
+  // Massive UV-intense O/B/A stars (M >= 2.5 M_sun) photoevaporate protoplanetary disks much faster (Ribas et al. 2015)
+  const isMassiveUvStar = !isPreMs && hostMassSolar >= 2.5;
+  const gasDiskCutoffMY = isMassiveUvStar ? 6 : 12;
+  const giantImpactCutoffMY = isMassiveUvStar ? 20 : 100;
+  const debrisCutoffMY = isMassiveUvStar ? 45 : 300;
 
   if (isPreMs && luminositySolar < 0.2 * Math.pow(Math.max(1, hostMassSolar), 2)) {
     warnings.push(
@@ -806,11 +816,11 @@ export function computeGenesisForecast(input: GenesisForecastInput): GenesisFore
     eraSummary =
       'Primordial protoplanetary disk dissipated billions of years ago. Only Roche-edge moon spawning or theoretical 2nd-generation fallback disks apply.';
     formationWindowOpen = false;
-  } else if (isEvolved) {
+  } else if (isEvolved || (!isPreMs && earlyMsLifetimeMY != null && msAgeFraction >= 1.0)) {
     era = 'EVOLVED_GIANT';
     eraLabel = 'Post-Main-Sequence Evolved Era';
     eraSummary =
-      'Host star has left the main sequence. Primordial planet formation is closed; stellar envelope expansion and wind mass-loss dominate orbital fate.';
+      'Host star has left or reached the end of its main-sequence lifetime. Primordial planet formation is closed; stellar envelope expansion and wind mass-loss dominate orbital fate.';
     formationWindowOpen = false;
   } else if (missingAgeTelemetry) {
     era = 'UNKNOWN_AGE';
@@ -818,17 +828,17 @@ export function computeGenesisForecast(input: GenesisForecastInput): GenesisFore
     eraSummary =
       'Local journal telemetry lacks star AgeMY. Thermodynamic snow lines, binary stability, and stellar lifetime bounds are active, while age-gated planet birth windows are held conservatively.';
     formationWindowOpen = false;
-  } else if (systemAgeMY <= 12 || (isPreMs && systemAgeMY <= 18)) {
+  } else if (systemAgeMY <= gasDiskCutoffMY || (isPreMs && systemAgeMY <= 18)) {
     era = 'PRIMORDIAL_GAS_DISK';
     eraLabel = 'Primordial Gas Disk (Active Accretion)';
     eraSummary = `System age (${systemAgeMY.toFixed(1)} MY) lies inside the active protoplanetary gas & pebble-accretion window — both gas/ice-giant core accretion and inner rocky embryos remain physically open.`;
     formationWindowOpen = true;
-  } else if (systemAgeMY <= 100) {
+  } else if (systemAgeMY <= giantImpactCutoffMY && msAgeFraction < 0.35) {
     era = 'GIANT_IMPACT_ERA';
     eraLabel = 'Giant-Impact Terrestrial Assembly';
     eraSummary = `Primordial H/He gas has mostly dispersed (${systemAgeMY.toFixed(0)} MY), leaving terrestrial proto-cores and planetesimal belts actively colliding and clearing remaining Hill-stable zones.`;
     formationWindowOpen = true;
-  } else if (systemAgeMY <= 300) {
+  } else if (systemAgeMY <= debrisCutoffMY && msAgeFraction < 0.50) {
     era = 'DEBRIS_CLEARING';
     eraLabel = 'Late Debris-Disk Clearing';
     eraSummary = `Major planetary accretion has finished (${systemAgeMY.toFixed(0)} MY); residual asteroid belts experience late heavy bombardment and resonant sculpting.`;
@@ -1119,40 +1129,69 @@ export function computeGenesisForecast(input: GenesisForecastInput): GenesisFore
   }
 
   // 8. Crida & Charnoz (2012) Roche-Edge Ring-to-Moon Spawning
-  // Evaluated per scanned ringed planet (valid even on PARTIAL scans because ring telemetry is local to that scanned planet!)
+  // Evaluated per scanned ringed planet (valid even on PARTIAL scans because ring telemetry is local to that scanned planet!).
+  // Calibrated to real viscous-spreading physics:
+  //  - Ring must contain real coalescible outer mass >= 1e-5 M_earth (Mimas-class, ~6e19 kg -> ring >= ~2.4e11 MT, no artificial floor!)
+  //  - Ring must genuinely overflow past the fluid Roche limit (outerRad / d_Roche >= 1.35, or >= 1.15 in young < 500 MY systems)
+  //  - No existing outer shepherd moon already confining the ring edge via Lindblad resonances (0.90..1.60 × outerRad)
   const rocheMoonCandidates: FormationCandidate[] = [];
+  const isYoungRingSystem = systemAgeMY != null && systemAgeMY < 500;
   for (const body of bodies) {
     if (body.category !== 'Planet') continue;
     if (!body.rings || body.rings.length === 0) continue;
     const radM = body.radius ?? 0;
     const massEarth = body.mass ?? 0;
     if (radM <= 1e6 || massEarth <= 0.5) continue;
+    // Small terrestrial worlds in old >500 MY systems rarely sustain massive viscous rings unless super-massive (>= 1e12 MT)
+    const isGiantHost =
+      massEarth >= 5.0 ||
+      (body.subType ?? '').toLowerCase().includes('giant');
 
     const massKg = massEarth * EARTH_MASS_KG;
     const vol = (4 / 3) * Math.PI * radM * radM * radM;
     const rhoPlanet = massKg / vol;
 
+    // Collect direct moons orbiting this planet to check for an existing outer confining shepherd moon
+    const hostMoons = (childrenMap.get(body.bodyId) ?? []).filter(
+      (m) => m.category === 'Planet' && (m.semiMajorAxis ?? 0) > 0
+    );
+
+    const minRocheRatio = isYoungRingSystem ? 1.15 : 1.35;
+
     // Inspect outermost significant ring
-    let bestRing: { ring: BodyRecord['rings'][number]; ratio: number; dRocheM: number; rhoRing: number } | null = null;
+    let bestRing: { ring: BodyRecord['rings'][number]; ratio: number; dRocheM: number; rhoRing: number; rawMoonMassEarth: number } | null = null;
     for (const r of body.rings) {
-      if (r.outerRad <= radM * 1.1 || (r.massMT ?? 0) < 1e8) continue;
+      if (/\bbelt\b/i.test(r.name ?? '')) continue;
+      if (r.outerRad <= radM * 1.1 || (r.massMT ?? 0) < 2.4e11) continue;
+      if (!isGiantHost && !isYoungRingSystem && r.massMT < 1e12) continue;
+
       const rc = (r.ringClass ?? '').toLowerCase();
       const rhoRing = rc.includes('icy') ? 920 : rc.includes('rock') ? 2700 : 4500;
       const dRocheM = 2.456 * radM * Math.cbrt(Math.max(0.05, rhoPlanet / rhoRing));
       const ratio = r.outerRad / dRocheM;
-      if (ratio >= 0.95 && ratio <= 8.5) {
-        if (!bestRing || r.massMT > bestRing.ring.massMT) {
-          bestRing = { ring: r, ratio, dRocheM, rhoRing };
-        }
+      if (ratio < minRocheRatio || ratio > 8.5) continue;
+
+      // Real viscous-spreading mass yield (~2.5% of massive ring past Roche edge): must clear Mimas-class floor naturally
+      const ringMassEarth = r.massMT / 5.9722e15;
+      const rawMoonMassEarth = Math.min(0.05, ringMassEarth * 0.025);
+      if (rawMoonMassEarth < 1e-5) continue;
+
+      // Suppress if an existing moon already shepherds/confines the outer ring edge via Lindblad resonances
+      const confinedByShepherd = hostMoons.some((m) => {
+        const sma = m.semiMajorAxis ?? 0;
+        return sma >= r.outerRad * 0.90 && sma <= r.outerRad * 1.60;
+      });
+      if (confinedByShepherd) continue;
+
+      if (!bestRing || r.massMT > bestRing.ring.massMT) {
+        bestRing = { ring: r, ratio, dRocheM, rhoRing, rawMoonMassEarth };
       }
     }
 
     if (bestRing) {
       // Spawn orbit just beyond outer ring edge / fluid Roche limit
       const spawnM = Math.max(bestRing.dRocheM * 1.12, bestRing.ring.outerRad * 1.06);
-      // Estimate moonlet mass from ~1-3% of outer ring mass (Crida & Charnoz viscous spreading)
-      const ringMassEarth = bestRing.ring.massMT / 5.9722e15;
-      const moonMassEarth = Math.max(1e-5, Math.min(0.05, ringMassEarth * 0.025));
+      const moonMassEarth = bestRing.rawMoonMassEarth;
       const moonMassKg = moonMassEarth * EARTH_MASS_KG;
       const moonRadKm = Math.max(
         45,
@@ -1162,7 +1201,7 @@ export function computeGenesisForecast(input: GenesisForecastInput): GenesisFore
       const moonSubType = rcLow.includes('icy') ? 'Icy body' : 'Rocky body';
       const prob = Math.min(
         0.92,
-        0.52 + Math.min(0.25, (bestRing.ratio - 0.95) * 0.22) + (bestRing.ring.massMT >= 1e11 ? 0.15 : 0.05)
+        0.54 + Math.min(0.24, (bestRing.ratio - minRocheRatio) * 0.22) + (bestRing.ring.massMT >= 1e12 ? 0.14 : 0.06)
       );
 
       rocheMoonCandidates.push({

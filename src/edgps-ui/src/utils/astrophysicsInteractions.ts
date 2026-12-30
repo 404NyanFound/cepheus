@@ -452,9 +452,9 @@ export function detectAstrophysicalInteractions(bodies: BodyRecord[]): Astrophys
 
     if (compA && !compB && fillB >= 0.85) {
       accretor = a; donor = b; donorFill = fillB; donorRl = rlB; donorM = mB; accM = mA;
-    } else if (compB && !compA && fillA >= 0.85) {
+    } else if (compB && !compA && fillA >= 0.96) {
       accretor = b; donor = a; donorFill = fillA; donorRl = rlA; donorM = mA; accM = mB;
-    } else if (!compA && !compB && (fillA >= 0.92 || fillB >= 0.92)) {
+    } else if (!compA && !compB && (fillA >= 0.98 || fillB >= 0.98)) {
       if (fillA >= fillB) {
         donor = a; accretor = b; donorFill = fillA; donorRl = rlA; donorM = mA; accM = mB;
       } else {
@@ -677,10 +677,12 @@ export function detectAstrophysicalInteractions(bodies: BodyRecord[]): Astrophys
     const periM = smaM * (1 - ecc);
 
     // #9 ROCHE-LIMIT DISINTEGRATING EXOPLANET / MOON (WD 1145+017 / KIC 12557548 / Tight Moonlets)
+    // Strictly inside fluid Roche limit (d/d_R <= 1.00), or <= 1.05 for molten/sublimating worlds (T >= 1500 K)
     const rhoParent = getBodyDensityKgM3(parent);
     const rhoBody = getBodyDensityKgM3(p);
     const rocheLimitM = 2.44 * parentR * Math.cbrt(Math.max(0.05, rhoParent / Math.max(100, rhoBody)));
-    if (periM > 0 && periM <= rocheLimitM * 1.38 && !isBlackHoleBody(parent) && !isNeutronBody(parent)) {
+    const rocheCutoffMult = tempK >= 1500 ? 1.05 : 1.0;
+    if (periM > 0 && periM <= rocheLimitM * rocheCutoffMult && !isBlackHoleBody(parent) && !isNeutronBody(parent)) {
       const ratio = periM / Math.max(1, rocheLimitM);
       const isMoon = parent.category === 'Planet';
       results.push({
@@ -704,7 +706,7 @@ export function detectAstrophysicalInteractions(bodies: BodyRecord[]): Astrophys
         extraMetricLabel: 'ROCHE RATIO',
         extraMetricValue: `${ratio.toFixed(2)}× d_R`,
         accentHex: '#f97316',
-        autoSnap: ratio <= 1.15
+        autoSnap: ratio <= 1.02
       });
     }
 
@@ -731,9 +733,8 @@ export function detectAstrophysicalInteractions(bodies: BodyRecord[]): Astrophys
     const rFactor = smaM / Math.max(1, parentR);
     const qualifiesTorus =
       parentIsGiant &&
-      ((isMagmaVolc && rFactor <= 12.0) ||
-        (isMajorGeyser && rFactor <= 6.5) ||
-        (hasActiveVolc && rFactor <= 4.3));
+      ((isMagmaVolc && rFactor <= 7.0) ||
+        (isMajorGeyser && rFactor <= 5.5));
     if (qualifiesTorus) {
       const existingIdx = results.findIndex(
         x => x.kind === 'io_plasma_torus' && x.primaryId === parent.bodyId
@@ -773,8 +774,12 @@ export function detectAstrophysicalInteractions(bodies: BodyRecord[]): Astrophys
       }
     }
 
-    // #12 EXTREME-ECCENTRICITY PERIASTRON HEARTBEAT / TIDAL HEATING FLARE (Planets & Moons)
-    if (ecc >= 0.65 && (periM <= 0.18 * AU_METERS || (parent.category === 'Planet' && periM <= parentR * 12))) {
+    // #12 EXTREME-ECCENTRICITY PERIASTRON HEARTBEAT / TIDAL HEATING FLARE (KOI-54 / Thompson et al. 2012)
+    // Quadrupole tidal force scales as (R / r_p)^3: requires genuinely close periastron r_p <= 10 × (R1 + R2)
+    const pRadiusM = getPhysicalRadiusM(p);
+    const isGiantP = (p.subType ?? '').toLowerCase().includes('giant');
+    const canRaiseTides = parent.category === 'Planet' || isGiantP || (p.mass ?? 0) >= 30;
+    if (ecc >= 0.40 && canRaiseTides && periM > 0 && periM <= (parentR + pRadiusM) * 10.0) {
       results.push({
         id: `heartbeat:${parent.bodyId}:${p.bodyId}`,
         kind: 'periastron_heartbeat',
@@ -877,10 +882,19 @@ export function detectAstrophysicalInteractions(bodies: BodyRecord[]): Astrophys
     const subUp = (s.subType ?? '').trim().toUpperCase();
 
     // #11 FAST-SPINNING Be / HERBIG Ae/Be CENTRIFUGAL DECRETION DISK
+    // Classical Be stars (Rivinius et al. 2013): main-sequence / subgiant O/B/A stars spinning near breakup (f >= 0.14),
+    // excluding colossal evolved supergiants/hypergiants (R >= 20 R_sun or luminosity class I/II).
     const isHerbig = subUp === 'AEBE' || subUp.includes('HERBIG');
+    const lumUpBe = (s.luminosity ?? '').trim().toUpperCase();
+    const rSolBe = getPhysicalRadiusM(s) / SOLAR_RADIUS_M;
+    const isEvolvedSupergiantBe =
+      rSolBe >= 20 ||
+      subUp.includes('SUPERGIANT') ||
+      (lumUpBe.startsWith('I') && !lumUpBe.startsWith('IV') && !lumUpBe.startsWith('III'));
     const isHotFast =
+      !isEvolvedSupergiantBe &&
       (subUp === 'O' || subUp === 'B' || subUp.startsWith('B_') || subUp === 'A') &&
-      computeHydrostaticOblateness(s) >= 0.055;
+      computeHydrostaticOblateness(s) >= 0.14;
     if (isHerbig || isHotFast) {
       const f = computeHydrostaticOblateness(s);
       results.push({
@@ -1048,13 +1062,14 @@ export function detectAstrophysicalInteractions(bodies: BodyRecord[]): Astrophys
     }
   }
 
-  // Also check Stellar Periastron Heartbeat binaries (eccentric companion star e >= 0.65)
+  // Also check Stellar Periastron Heartbeat binaries (KOI-54 regime: e >= 0.40 & r_p <= 10 × (R1 + R2))
   for (const pair of starPairs) {
     const eccA = Math.max(0, Math.min(0.99, pair.a.eccentricity ?? 0));
     const eccB = Math.max(0, Math.min(0.99, pair.b.eccentricity ?? 0));
     const maxEcc = Math.max(eccA, eccB);
-    if (maxEcc >= 0.65 && pair.separationM * (1 - maxEcc) <= 0.35 * AU_METERS) {
-      const periM = pair.separationM * (1 - maxEcc);
+    const periM = pair.separationM * (1 - maxEcc);
+    const rSumM = getPhysicalRadiusM(pair.a) + getPhysicalRadiusM(pair.b);
+    if (maxEcc >= 0.40 && periM > 0 && periM <= rSumM * 10.0) {
       const tagA = shortBodyTag(pair.a);
       const tagB = shortBodyTag(pair.b);
       results.push({
@@ -1174,12 +1189,11 @@ export function detectAstrophysicalInteractions(bodies: BodyRecord[]): Astrophys
     const subA = (pair.a.subType ?? '').toLowerCase();
     const subB = (pair.b.subType ?? '').toLowerCase();
     const minAge = Math.min(pair.a.ageMY ?? 9999, pair.b.ageMY ?? 9999);
+    // Primordial circumbinary gas disks dissipate within ~3-15 MY (extreme M/TTS cases <= 20 MY; Mamajek 2009)
     const isYoungPair =
-      minAge <= 60 ||
+      (minAge > 0 && minAge <= 20) ||
       subA === 'aebe' ||
-      subB === 'aebe' ||
-      subA === 'tts' ||
-      subB === 'tts';
+      subB === 'aebe';
     if (isYoungPair && pair.separationM > 0 && pair.separationM <= 0.5 * AU_METERS) {
       const sepAu = pair.separationM / AU_METERS;
       results.push({
@@ -1410,10 +1424,12 @@ export function detectAstrophysicalInteractions(bodies: BodyRecord[]): Astrophys
       });
     }
 
-    // #23 CRYOVOLCANIC MOON GEYSER PLUMES (Enceladus / Triton supersonic ice jets, max 1 per host planet!)
+    // #23 CRYOVOLCANIC MOON GEYSER PLUMES (Enceladus / Triton supersonic ice jets, T <= 250 K, max 1 per host planet!)
     const volcL = (p.volcanism ?? '').toLowerCase();
     const isEnceladus = (p.name ?? '').toLowerCase().includes('enceladus');
+    const isColdCryoTemp = (p.surfaceTemperature ?? 0) > 0 && (p.surfaceTemperature ?? 999) <= 250;
     const isMajorCryo =
+      isColdCryoTemp &&
       volcL.includes('major') &&
       volcL.includes('geyser') &&
       (volcL.includes('water') ||
@@ -1453,14 +1469,19 @@ export function detectAstrophysicalInteractions(bodies: BodyRecord[]): Astrophys
       }
     }
 
-    // #25 MAGNETOSPHERIC POLAR AURORAE (Magnetized Gas Giants & Fast-Spinning Earthlike/Water Worlds around active stars!)
+    // #25 MAGNETOSPHERIC POLAR AURORAE (Magnetized Gas Giants & Fast-Spinning Atmospheric Worlds around active stars!)
     const rotSecP = Math.abs(p.rotationPeriod ?? 0);
     const rotHrsP = rotSecP / 3600;
     const pNameL = (p.name ?? '').toLowerCase();
+    const pAtmStr = (p.atmosphereType || p.atmosphere || '').trim().toLowerCase();
+    const hasRealAtmoForAurora =
+      isGiant ||
+      (pAtmStr.length > 0 && pAtmStr !== 'none' && (p.surfacePressure ?? 0) > 10);
     const isSolAuroraIcon = pNameL === 'earth' || pNameL === 'jupiter' || pNameL === 'saturn';
     if (
       parent.category === 'Star' &&
       !isBlackHoleBody(parent) &&
+      hasRealAtmoForAurora &&
       (isSolAuroraIcon ||
         ((parent.surfaceTemperature ?? 0) >= 1800 &&
           (isGiant || isOcean) &&
@@ -1480,13 +1501,23 @@ export function detectAstrophysicalInteractions(bodies: BodyRecord[]): Astrophys
       });
     }
 
-    // #27 MAGNETIC STAR-PLANET INTERACTION (SPI — Alfvén Flux Bridge inside ~7.5 R_star on active convective/magnetic stars, max 1 per star!)
+    // #27 MAGNETIC STAR-PLANET INTERACTION (SPI — Alfvén Flux Bridge inside ~7.5 R_star on active convective-dynamo stars, max 1 per star!)
+    // Excludes radiative-envelope O/B/A stars (T >= 7500 K) which lack convective magnetic dynamos.
+    const hostSubUp = (parent.subType ?? '').trim().toUpperCase();
+    const hostIsRadiativeMs =
+      hostSubUp === 'O' ||
+      hostSubUp === 'B' ||
+      hostSubUp.startsWith('B_') ||
+      hostSubUp === 'A' ||
+      hostSubUp.startsWith('A_');
     if (
       parent.category === 'Star' &&
       !isBlackHoleBody(parent) &&
       !isNeutronBody(parent) &&
       !isWhiteDwarfBody(parent) &&
+      !hostIsRadiativeMs &&
       (parent.surfaceTemperature ?? 0) >= 1200 &&
+      (parent.surfaceTemperature ?? 0) < 7500 &&
       smaM > 0 &&
       !spiStarHosts.has(parent.bodyId)
     ) {
@@ -1557,11 +1588,36 @@ export function detectAstrophysicalInteractions(bodies: BodyRecord[]): Astrophys
     }
   }
 
-  // Emit top 2 strongest Polar Aurorae per system
+  // Emit top 2 strongest Polar Aurorae per system with spectroscopically matched atmospheric emission bands
   auroraCandidates.sort((a, b) => b.score - a.score);
   for (const cand of auroraCandidates.slice(0, 2)) {
     const pTag = shortBodyTag(cand.planet);
-    const chem = cand.isGiant ? 'H₂ UV-VIOLET' : 'O/N EMERALD';
+    const atmL = (cand.planet.atmosphereType || cand.planet.atmosphere || '').toLowerCase();
+    let chem = 'O/N EMERALD (558nm)';
+    let accentHex = '#34d399';
+    let badge = '🌌 POLAR AURORA';
+    let shaderParam = 0.0;
+    if (cand.isGiant) {
+      chem = 'H₂ UV-VIOLET';
+      accentHex = '#c084fc';
+      badge = '🌌 H₂ POLAR AURORA';
+      shaderParam = 1.0;
+    } else if (atmL.includes('carbon') || atmL.includes('co2')) {
+      chem = 'CO₂⁺ CRIMSON-UV';
+      accentHex = '#fb7185';
+      badge = '🌌 CO₂ POLAR AURORA';
+      shaderParam = 0.25;
+    } else if (atmL.includes('argon')) {
+      chem = 'Ar II VIOLET-BLUE';
+      accentHex = '#818cf8';
+      badge = '🌌 Ar II POLAR AURORA';
+      shaderParam = 0.75;
+    } else if (atmL.includes('ammonia') || atmL.includes('methane')) {
+      chem = 'NH/CH CYAN-VIOLET';
+      accentHex = '#22d3ee';
+      badge = '🌌 NH/CH POLAR AURORA';
+      shaderParam = 0.5;
+    }
     const smaAu = Math.max(0.01, cand.smaM / AU_METERS);
     const starLum = estimateStarLuminositySolar(cand.star);
     const insol = starLum / (smaAu * smaAu);
@@ -1575,7 +1631,7 @@ export function detectAstrophysicalInteractions(bodies: BodyRecord[]): Astrophys
       primaryBody: cand.star,
       secondaryBody: cand.planet,
       title: `POLAR AURORAE (${pTag})`,
-      badge: cand.isGiant ? '🌌 H₂ POLAR AURORA' : '🌌 POLAR AURORA',
+      badge,
       summary: `Rapidly spinning magnetized world ${pTag} (${cand.rotHrs.toFixed(1)} hr day) funnels stellar wind particles into luminous ${chem.toLowerCase()} north & south polar auroral ovals.`,
       separationM: cand.smaM,
       orbitalPeriodSec: cand.planet.orbitalPeriod ?? null,
@@ -1585,9 +1641,9 @@ export function detectAstrophysicalInteractions(bodies: BodyRecord[]): Astrophys
       massRatioQ: null,
       extraMetricLabel: 'EMISSION BAND',
       extraMetricValue: chem,
-      accentHex: cand.isGiant ? '#c084fc' : '#34d399',
+      accentHex,
       autoSnap: false,
-      shaderParam: cand.isGiant ? 1.0 : 0.0,
+      shaderParam,
       intensity: auroraIntensity
     });
   }
