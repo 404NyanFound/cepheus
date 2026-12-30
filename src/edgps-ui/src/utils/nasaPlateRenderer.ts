@@ -37,6 +37,9 @@ import {
   GIANT_STAR_LINEUP_MIN_RSOL,
   classifyNotableBody,
   type LineupPlateMetadata,
+  type MultiWorldBundleData,
+  type MultiWorldCalloutAnchor,
+  type MultiWorldInsetCapture,
   type NasaPlateMetadata,
   type NotableBodyAnalysis,
   type PersonalRecordBadge,
@@ -61,6 +64,9 @@ export {
   type CloseStellarCluster,
   type ExoticRemnantSystemInfo,
   type LineupPlateMetadata,
+  type MultiWorldBundleData,
+  type MultiWorldCalloutAnchor,
+  type MultiWorldInsetCapture,
   type NasaPlateMetadata,
   type NotableBodyAnalysis,
   type PersonalRecordBadge,
@@ -520,10 +526,17 @@ export function compositeNasaTelemetryPlateCanvas(
 
   const isSystemPlate = meta.analysis.frameMode === 'system_wide';
   const isRingSurvey = meta.analysis.frameMode === 'ring_survey';
+  const isMultiWorldOptB =
+    meta.body.category === 'Planet' &&
+    !isSystemPlate &&
+    !isRingSurvey &&
+    (meta.multiWorldBundle?.primaryBodies.length ?? 0) >= 2;
   const usePlanetWingMode = meta.body.category === 'Planet' && !isSystemPlate;
 
   if (isRingSurvey && meta.body.category === 'Planet') {
     renderRingHotspotBlueprintPlate(ctx, webglCanvas, meta, W, H);
+  } else if (isMultiWorldOptB) {
+    renderMultiWorldBlueprintPlate(ctx, webglCanvas, meta, W, H);
   } else if (usePlanetWingMode) {
     renderPlanetBlueprintPlate(ctx, webglCanvas, meta, W, H);
   } else {
@@ -1786,6 +1799,871 @@ function renderPlanetBlueprintPlate(
   ctx.textAlign = 'left';
 }
 
+function shortenWorldSubType(subType?: string | null): string {
+  const s = (subType ?? 'Planet').trim();
+  return s
+    .replace(/^Sudarsky class /i, 'Class ')
+    .replace(/ gas giant$/i, ' Giant')
+    .replace(/Gas giant with water based life/i, 'Water-Life Giant')
+    .replace(/Gas giant with ammonia based life/i, 'Ammonia-Life Giant')
+    .replace(/High metal content body/i, 'High Metal Content')
+    .replace(/Metal rich body/i, 'Metal-Rich World')
+    .replace(/Earthlike body/i, 'Earth-Like World')
+    .replace(/Rocky ice body/i, 'Rocky Ice World')
+    .replace(/Rocky body/i, 'Rocky World')
+    .replace(/Icy body/i, 'Icy World')
+    .toUpperCase();
+}
+
+/**
+ * Option B Multi-World Annotated Telemetry Plate:
+ * Showcases hierarchical Trinary Worlds ((A+B)+C), Double-Binary Worlds ((A+B)+(C+D)),
+ * Binary Planet Pairs (A+B), and Double-Terraformable Planet+Moon Pairs with:
+ * - Tightly framed 1:1 orbital dance on the left stage + smart corner-placed telephoto Zoom Insets
+ * - Astrometric world callout pins on the wide orbit
+ * - Right-side Multi-Body Dossier: Hierarchical Orbit Schematic (showing ALL primary bodies!),
+ *   per-world Profile Cards with moon counts, and combined System Survey Summary.
+ */
+function renderMultiWorldBlueprintPlate(
+  ctx: CanvasRenderingContext2D,
+  webglCanvas: HTMLCanvasElement,
+  meta: NasaPlateMetadata,
+  W: number,
+  H: number
+) {
+  const mono = '"JetBrains Mono", "Cascadia Mono", Consolas, monospace';
+  const sans = '"Inter", "Segoe UI", system-ui, sans-serif';
+  const bundle = meta.multiWorldBundle!;
+  const primaryBodies = bundle.primaryBodies.slice(0, 4);
+  const b = meta.body;
+
+  const wingX = 903;
+  const wingW = W - 19 - wingX; // 358px
+  const leftCenterX = (19 + wingX) * 0.5; // 461px
+
+  // 1) Deep space backdrop + 3D WebGL frame shifted cleanly into the 70% left optical window
+  ctx.fillStyle = '#020305';
+  ctx.fillRect(0, 0, W, H);
+
+  const srcW = webglCanvas.width || W;
+  const srcH = webglCanvas.height || H;
+  const scale = Math.max(W / srcW, H / srcH);
+  const drawW = srcW * scale;
+  const drawH = srcH * scale;
+  const dx = leftCenterX - drawW * 0.5;
+  const dy = 342 - drawH * 0.5;
+  ctx.drawImage(webglCanvas, dx, dy, drawW, drawH);
+
+  // Subtle top & bottom gradient scrims inside left optical window
+  const topGrad = ctx.createLinearGradient(0, 0, 0, 118);
+  topGrad.addColorStop(0, 'rgba(2, 4, 8, 0.90)');
+  topGrad.addColorStop(1, 'rgba(2, 4, 8, 0)');
+  ctx.fillStyle = topGrad;
+  ctx.fillRect(19, 19, wingX - 19, 102);
+
+  const botBarY = 606;
+  const botGrad = ctx.createLinearGradient(0, botBarY - 26, 0, H);
+  botGrad.addColorStop(0, 'rgba(2, 4, 8, 0)');
+  botGrad.addColorStop(0.32, 'rgba(2, 4, 8, 0.88)');
+  botGrad.addColorStop(1, 'rgba(2, 4, 8, 0.97)');
+  ctx.fillStyle = botGrad;
+  ctx.fillRect(19, botBarY - 26, wingX - 19, H - botBarY + 26);
+
+  // 2) Astrometric World Callout Pins on the wide orbit (crisp compact ID badges next to each primary world)
+  const stageLeft = 30;
+  const stageRight = wingX - 14;
+  const stageTop = 104;
+  const stageBot = botBarY - 12;
+  const toStage = (uv: { u: number; v: number }) => ({
+    x: dx + uv.u * drawW,
+    y: dy + uv.v * drawH
+  });
+
+  // Draw subtle astrometric world label pins first (so telephoto inset frames cleanly sit above)
+  const placedPinRects: { x: number; y: number; w: number; h: number }[] = [];
+  for (const anc of bundle.anchors) {
+    const pt = toStage(anc);
+    if (pt.x < stageLeft + 8 || pt.x > stageRight - 8 || pt.y < stageTop + 8 || pt.y > stageBot - 8) continue;
+    const col = anc.accentHex || '#38bdf8';
+    ctx.save();
+    ctx.font = `800 9px ${mono}`;
+    const tagTxt = anc.shortTag;
+    const pw = Math.max(22, ctx.measureText(tagTxt).width + 12);
+    const ph = 16;
+
+    // Pick a clean non-overlapping offset around the world dot
+    const candOffsets = [
+      { ox: 12, oy: -22 },
+      { ox: -pw - 12, oy: -22 },
+      { ox: 12, oy: 10 },
+      { ox: -pw - 12, oy: 10 }
+    ];
+    let px = pt.x + 12;
+    let py = pt.y - 22;
+    for (const o of candOffsets) {
+      const tx = Math.max(stageLeft + 4, Math.min(stageRight - pw - 4, pt.x + o.ox));
+      const ty = Math.max(stageTop + 4, Math.min(stageBot - ph - 4, pt.y + o.oy));
+      const overlaps = placedPinRects.some(
+        r => !(tx + pw + 4 < r.x || tx > r.x + r.w + 4 || ty + ph + 4 < r.y || ty > r.y + r.h + 4)
+      );
+      if (!overlaps) {
+        px = tx;
+        py = ty;
+        break;
+      }
+    }
+    placedPinRects.push({ x: px, y: py, w: pw, h: ph });
+
+    // Thin leader tick from planet dot to pill
+    const edgeX = px + pw * 0.5 < pt.x ? px + pw : px;
+    const edgeY = py + ph * 0.5;
+    ctx.strokeStyle = `${col}cc`;
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(pt.x, pt.y);
+    ctx.lineTo(edgeX, edgeY);
+    ctx.stroke();
+
+    // Small glowing target dot
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 2.6, 0, Math.PI * 2);
+    ctx.fillStyle = col;
+    ctx.fill();
+
+    // Compact badge pill
+    drawRoundedRect(ctx, px, py, pw, ph, 3);
+    ctx.fillStyle = 'rgba(4, 8, 16, 0.88)';
+    ctx.fill();
+    ctx.strokeStyle = `${col}bb`;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText(tagTxt, px + pw * 0.5, py + 11);
+    ctx.restore();
+  }
+
+  // 3) Option B Corner-Placed Magnified Telephoto Inset Windows (up to 4 — 1 per primary world!)
+  const activeInsets = bundle.insets.slice(0, 4);
+  if (activeInsets.length > 0) {
+    const compactMode = activeInsets.length >= 3;
+    const cardW = compactMode ? 232 : 248;
+    const cardH = compactMode ? 148 : 158;
+    const imgH = compactMode ? 104 : 114;
+    const cornerSlots = [
+      { id: 'tl', x: stageLeft, y: stageTop + 2, side: 'left' as const },
+      { id: 'bl', x: stageLeft, y: stageBot - cardH, side: 'left' as const },
+      { id: 'tr', x: stageRight - cardW, y: stageTop + 2, side: 'right' as const },
+      { id: 'br', x: stageRight - cardW, y: stageBot - cardH, side: 'right' as const }
+    ];
+    const anchorPts = bundle.anchors.map(a => toStage(a));
+    const insetTargets = activeInsets.map(ins => {
+      const targetPt = toStage(ins.sourceUv);
+      return {
+        ins,
+        tx: Math.max(stageLeft + 24, Math.min(stageRight - 24, targetPt.x)),
+        ty: Math.max(stageTop + 20, Math.min(stageBot - 20, targetPt.y))
+      };
+    });
+
+    // Globally optimal assignment of insets to the 4 corners (minimizing frustum length,
+    // avoiding covering ANY primary world anchor, and penalizing crossing leader rays!)
+    const scoreSlotForTarget = (slot: (typeof cornerSlots)[number], tx: number, ty: number) => {
+      const cx = slot.x + cardW * 0.5;
+      const cy = slot.y + cardH * 0.5;
+      let penalty = 0;
+      for (const ap of anchorPts) {
+        if (ap.x >= slot.x - 16 && ap.x <= slot.x + cardW + 16 && ap.y >= slot.y - 16 && ap.y <= slot.y + cardH + 16) {
+          penalty += 5000;
+        }
+      }
+      // Prefer bottom corners slightly when only 1-2 insets so top title breathes
+      const topBias = !compactMode && slot.id.startsWith('t') ? 45 : 0;
+      return Math.hypot(cx - tx, cy - ty) + penalty + topBias;
+    };
+
+    const segsCross = (
+      ax: number, ay: number, bx: number, by: number,
+      cx: number, cy: number, dx2: number, dy2: number
+    ) => {
+      const ccw = (p1x: number, p1y: number, p2x: number, p2y: number, p3x: number, p3y: number) =>
+        (p3y - p1y) * (p2x - p1x) > (p2y - p1y) * (p3x - p1x);
+      return (
+        ccw(ax, ay, cx, cy, dx2, dy2) !== ccw(bx, by, cx, cy, dx2, dy2) &&
+        ccw(ax, ay, bx, by, cx, cy) !== ccw(ax, ay, bx, by, dx2, dy2)
+      );
+    };
+
+    let bestAssign: number[] = insetTargets.map((_, i) => i);
+    let bestTotal = Infinity;
+    const perm: number[] = [];
+    const usedIdx = new Set<number>();
+    const searchPerm = (depth: number, curScore: number) => {
+      if (curScore >= bestTotal) return;
+      if (depth === insetTargets.length) {
+        let crossPen = 0;
+        for (let i = 0; i < perm.length; i++) {
+          for (let j = i + 1; j < perm.length; j++) {
+            const sA = cornerSlots[perm[i]];
+            const sB = cornerSlots[perm[j]];
+            const tA = insetTargets[i];
+            const tB = insetTargets[j];
+            if (
+              segsCross(
+                sA.x + cardW * 0.5, sA.y + cardH * 0.5, tA.tx, tA.ty,
+                sB.x + cardW * 0.5, sB.y + cardH * 0.5, tB.tx, tB.ty
+              )
+            ) {
+              crossPen += 900;
+            }
+          }
+        }
+        if (curScore + crossPen < bestTotal) {
+          bestTotal = curScore + crossPen;
+          bestAssign = [...perm];
+        }
+        return;
+      }
+      const tgt = insetTargets[depth];
+      for (let si = 0; si < cornerSlots.length; si++) {
+        if (usedIdx.has(si)) continue;
+        usedIdx.add(si);
+        perm.push(si);
+        searchPerm(depth + 1, curScore + scoreSlotForTarget(cornerSlots[si], tgt.tx, tgt.ty));
+        perm.pop();
+        usedIdx.delete(si);
+      }
+    };
+    searchPerm(0, 0);
+
+    for (let idx = 0; idx < insetTargets.length; idx++) {
+      const { ins, tx, ty } = insetTargets[idx];
+      const bestSlot = cornerSlots[bestAssign[idx]];
+
+      const boxX = bestSlot.x;
+      const boxY = bestSlot.y;
+      const isRight = bestSlot.side === 'right';
+      const color = ins.accentHex || '#38bdf8';
+      const innerX = isRight ? boxX : boxX + cardW;
+      const vpY = boxY + 20;
+      const vpMidY = vpY + imgH * 0.5;
+      const zHalf = 14;
+
+      ctx.save();
+      // Dashed optical frustum rays from zoom reticle to inset image corners
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = `${color}58`;
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.moveTo(tx + (isRight ? zHalf : -zHalf), ty - zHalf);
+      ctx.lineTo(innerX, vpY + 1);
+      ctx.moveTo(tx + (isRight ? zHalf : -zHalf), ty + zHalf);
+      ctx.lineTo(innerX, vpY + imgH - 1);
+      ctx.stroke();
+      ctx.restore();
+
+      // Center zoom rail
+      const elbowX = isRight ? innerX - 18 : innerX + 18;
+      ctx.strokeStyle = 'rgba(2, 5, 11, 0.78)';
+      ctx.lineWidth = 3.0;
+      ctx.beginPath();
+      ctx.moveTo(innerX, vpMidY);
+      ctx.lineTo(elbowX, vpMidY);
+      ctx.lineTo(tx + (isRight ? zHalf : -zHalf), ty);
+      ctx.stroke();
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(innerX, vpMidY);
+      ctx.lineTo(elbowX, vpMidY);
+      ctx.lineTo(tx + (isRight ? zHalf : -zHalf), ty);
+      ctx.stroke();
+
+      // JWST Hollow Target Reticle Box around the magnified world(s) on the main orbit
+      ctx.save();
+      ctx.strokeStyle = 'rgba(2, 5, 11, 0.78)';
+      ctx.lineWidth = 2.8;
+      ctx.strokeRect(tx - zHalf, ty - zHalf, zHalf * 2, zHalf * 2);
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = `${color}aa`;
+      ctx.lineWidth = 1.0;
+      ctx.strokeRect(tx - zHalf, ty - zHalf, zHalf * 2, zHalf * 2);
+      ctx.restore();
+
+      // Bright L-corner brackets on zoom box
+      const tk = 5.5;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.6;
+      for (const [cx, cy, sx, sy] of [
+        [tx - zHalf, ty - zHalf, 1, 1],
+        [tx + zHalf, ty - zHalf, -1, 1],
+        [tx - zHalf, ty + zHalf, 1, -1],
+        [tx + zHalf, ty + zHalf, -1, -1]
+      ] as const) {
+        ctx.beginPath();
+        ctx.moveTo(cx + sx * tk, cy);
+        ctx.lineTo(cx, cy);
+        ctx.lineTo(cx, cy + sy * tk);
+        ctx.stroke();
+      }
+
+      // Magnified Inset Frame Container
+      drawRoundedRect(ctx, boxX, boxY, cardW, cardH, 4);
+      ctx.fillStyle = 'rgba(4, 7, 14, 0.94)';
+      ctx.fill();
+      ctx.strokeStyle = `${color}a8`;
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+
+      // Header bar inside inset frame
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.045)';
+      ctx.fillRect(boxX + 1, boxY + 1, cardW - 2, 18);
+      ctx.fillStyle = color;
+      ctx.fillRect(boxX + 1, boxY + 1, 3, 18);
+      ctx.textAlign = 'left';
+      ctx.font = `800 8.5px ${mono}`;
+      ctx.fillStyle = color;
+      ctx.fillText(truncateText(ctx, ins.headerLabel, cardW - 68), boxX + 9, boxY + 13);
+      ctx.textAlign = 'right';
+      ctx.font = `700 8px ${mono}`;
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText(ins.zoomBadge || 'MAGNIFIED', boxX + cardW - 7, boxY + 13);
+
+      // Zoomed 3D Viewport Image
+      const vpX = boxX + 3;
+      const vpW = cardW - 6;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(vpX, vpY, vpW, imgH);
+      ctx.clip();
+      ctx.fillStyle = '#02040a';
+      ctx.fillRect(vpX, vpY, vpW, imgH);
+      const iSrcW = ins.canvas.width || 640;
+      const iSrcH = ins.canvas.height || 400;
+      const iScale = Math.max(vpW / iSrcW, imgH / iSrcH);
+      const iDrawW = iSrcW * iScale;
+      const iDrawH = iSrcH * iScale;
+      ctx.drawImage(ins.canvas, vpX + (vpW - iDrawW) * 0.5, vpY + (imgH - iDrawH) * 0.5, iDrawW, iDrawH);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(vpX + 0.5, vpY + 0.5, vpW - 1, imgH - 1);
+      ctx.restore();
+
+      // Inset Footer line
+      ctx.textAlign = 'left';
+      ctx.font = `700 8.5px ${mono}`;
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillText(truncateText(ctx, ins.subLabel, cardW - 16), boxX + 8, vpY + imgH + 15);
+      ctx.restore();
+    }
+  }
+
+  // 4) Top-left Mission Header
+  drawCepheusMissionPatch(ctx, 59, 57, 25);
+
+  ctx.textAlign = 'left';
+  ctx.font = `700 10.5px ${mono}`;
+  ctx.fillStyle = '#ff6b81';
+  ctx.fillText('C.E.P.H.E.U.S. // MULTI-WORLD TELEMETRY PLATE', 96, 46);
+
+  const memberTagsStr = primaryBodies
+    .map(m => (m.displaySuffix || m.displayName || '').trim().toUpperCase())
+    .join(' · ');
+  const sysUpper = (meta.systemDisplayName || meta.systemName || '').toUpperCase();
+  const titleText = `${sysUpper}  (${memberTagsStr})`;
+  ctx.font = `800 22px ${sans}`;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(truncateText(ctx, titleText, wingX - 116), 96, 71);
+
+  const solTxt =
+    meta.distanceFromSol !== null && Number.isFinite(meta.distanceFromSol)
+      ? `SOL DIST ${Math.round(meta.distanceFromSol).toLocaleString()} LY`
+      : 'DEEP SPACE SECTOR';
+  const kindLabel =
+    bundle.kind === 'double_binary'
+      ? 'DOUBLE-BINARY PLANETARY SYSTEM'
+      : bundle.kind === 'trinary'
+        ? 'TRINARY PLANETARY SYSTEM'
+        : bundle.kind === 'double_terra'
+          ? 'DOUBLE-TERRAFORMABLE PAIR'
+          : 'BINARY PLANETARY PAIR';
+  ctx.font = `600 10.5px ${mono}`;
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillText(
+    truncateText(ctx, `SYSTEM: ${sysUpper}   ·   ${solTxt}   ·   ${kindLabel}`, wingX - 116),
+    96,
+    90
+  );
+
+  // 5) Bottom-Left Trait Pills & Mission Footer
+  const pillsToShow = meta.analysis.tags.slice(0, 5);
+  drawTraitPills(ctx, pillsToShow, 34, botBarY + 6, wingX - 54, mono);
+
+  ctx.font = `600 12px ${sans}`;
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillText(truncateText(ctx, meta.analysis.whyInteresting, wingX - 56), 34, botBarY + 46);
+
+  const scaleBadgeTxt =
+    meta.captureScaleMode === 'log'
+      ? 'CAPTURE: LOG-KEPLER'
+      : meta.captureScaleMode === 'true_au'
+        ? 'CAPTURE: TRUE AU'
+        : 'CAPTURE: TRUE 1:1 + TELEPHOTO INSETS';
+  ctx.font = `600 9.5px ${mono}`;
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillText(
+    `VESSEL ${meta.shipName.toUpperCase()}  //  CMDR ${meta.commanderName.toUpperCase()}   ·   ${scaleBadgeTxt}   ·   TEXTURES BY C.E.P.H.E.U.S.`,
+    34,
+    botBarY + 74
+  );
+
+  // 6) RIGHT TELEMETRY WING (x = 903..1261, Multi-World Dossier!)
+  ctx.fillStyle = 'rgba(5, 9, 17, 0.96)';
+  ctx.fillRect(wingX, 19, wingW, H - 38);
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(wingX + 0.5, 19);
+  ctx.lineTo(wingX + 0.5, H - 19);
+  ctx.stroke();
+
+  const wx = wingX + 16;
+  const ww = wingW - 32; // 326px
+
+  // Top-right Epoch + Discovery badge
+  const iso = (meta.timestampIso ?? new Date().toISOString()).replace('T', ' ').slice(0, 19) + 'Z';
+  ctx.textAlign = 'left';
+  ctx.font = `600 9.5px ${mono}`;
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillText(`EPOCH ${iso}`, wx, 42);
+
+  const anyFirstDisc = primaryBodies.some(m => m.firstDiscoveredByCmdr);
+  const statusBadge = anyFirstDisc
+    ? '★ 1ST DISCOVERY'
+    : bundle.kind === 'double_terra'
+      ? 'ULTRA-RARE PAIR'
+      : 'MULTI-WORLD';
+  ctx.font = `700 9.5px ${mono}`;
+  const sbW = Math.min(118, ctx.measureText(statusBadge).width + 16);
+  drawRoundedRect(ctx, wx + ww - sbW, 28, sbW, 20, 3);
+  ctx.fillStyle = anyFirstDisc ? 'rgba(16, 185, 129, 0.22)' : 'rgba(56, 189, 248, 0.18)';
+  ctx.fill();
+  ctx.strokeStyle = anyFirstDisc ? 'rgba(52, 211, 153, 0.65)' : 'rgba(56, 189, 248, 0.55)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.textAlign = 'center';
+  ctx.fillStyle = anyFirstDisc ? '#6ee7b7' : '#7dd3fc';
+  ctx.fillText(statusBadge, wx + ww - sbW * 0.5, 41.5);
+
+  // =========================================================================
+  // SEC 01 // HIERARCHICAL ORBIT ARCHITECTURE (All Primary Bodies!)
+  // =========================================================================
+  ctx.textAlign = 'left';
+  ctx.font = `700 10px ${mono}`;
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillText('01 // MULTI-BODY ORBITAL ARCHITECTURE', wx, 68);
+
+  drawRoundedRect(ctx, wx, 76, ww, 146, 4);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.025)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+  ctx.stroke();
+
+  // Left: Vector Hierarchical Orbit Schematic showing ALL primary bodies!
+  const schCx = wx + 92;
+  const schCy = 148;
+  const maxRBody = Math.max(...primaryBodies.map(m => m.radius ?? EARTH_RADIUS_M), EARTH_RADIUS_M);
+  const drawBodyDot = (x: number, y: number, body: BodyRecord, maxDotR: number) => {
+    const rRatio = Math.sqrt(Math.max(0.08, (body.radius ?? EARTH_RADIUS_M) / maxRBody));
+    const dotR = Math.max(4.5, Math.min(maxDotR, maxDotR * rRatio));
+    const col = getPlanetColor(body.subType);
+    const bodyHasRing = (body.rings ?? []).some(r => !/\bbelt\b/i.test(r.name));
+    const mCnt = bundle.moonCountsByBodyId[body.bodyId] ?? 0;
+
+    // Subtle dashed moon-halo if this world hosts moons
+    if (mCnt > 0) {
+      ctx.save();
+      ctx.setLineDash([2, 2]);
+      ctx.beginPath();
+      ctx.arc(x, y, dotR + 5.5, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.45)';
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (bodyHasRing) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(x, y, dotR * 1.85, dotR * 0.55, -0.32, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.beginPath();
+    ctx.arc(x, y, dotR, 0, Math.PI * 2);
+    ctx.fillStyle = col;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+
+    const lbl = (body.displaySuffix || body.displayName || '?').trim().toUpperCase();
+    ctx.textAlign = 'center';
+    ctx.font = `800 8.5px ${mono}`;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(lbl, x, y + dotR + 12);
+  };
+
+  const drawBaryCross = (x: number, y: number, col = '#fbbf24') => {
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(x - 3.5, y);
+    ctx.lineTo(x + 3.5, y);
+    ctx.moveTo(x, y - 3.5);
+    ctx.lineTo(x, y + 3.5);
+    ctx.stroke();
+  };
+
+  if (bundle.kind === 'double_terra') {
+    // Host planet centered + Terraformable moon(s) on dashed satellite orbit(s)
+    const host = primaryBodies[0];
+    const moons = primaryBodies.slice(1);
+    drawBodyDot(schCx - 6, schCy, host, 15);
+    moons.forEach((m, idx) => {
+      const orbR = 38 + idx * 14;
+      ctx.beginPath();
+      ctx.ellipse(schCx - 6, schCy, orbR, orbR * 0.72, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(52, 211, 153, 0.65)';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      const ang = -0.45 + idx * 2.2;
+      drawBodyDot(schCx - 6 + Math.cos(ang) * orbR, schCy + Math.sin(ang) * orbR * 0.72, m, 9);
+    });
+  } else if (bundle.kind === 'double_binary' && bundle.barycenterPairs.length >= 2) {
+    // Outer shared orbit + two nested sub-binary orbits on opposite sides
+    ctx.beginPath();
+    ctx.ellipse(schCx, schCy, 56, 36, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(244, 63, 94, 0.65)';
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+    drawBaryCross(schCx, schCy);
+
+    const byId = new Map(primaryBodies.map(m => [m.bodyId, m]));
+    const centers = [
+      { x: schCx - 48, y: schCy - 10 },
+      { x: schCx + 48, y: schCy + 10 }
+    ];
+    bundle.barycenterPairs.slice(0, 2).forEach(([idA, idB], pIdx) => {
+      const c = centers[pIdx];
+      ctx.save();
+      ctx.setLineDash([3, 2]);
+      ctx.beginPath();
+      ctx.arc(c.x, c.y, 17, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+      ctx.restore();
+      drawBaryCross(c.x, c.y, '#38bdf8');
+      const bA = byId.get(idA);
+      const bB = byId.get(idB);
+      if (bA) drawBodyDot(c.x - 14, c.y - 6, bA, 8.5);
+      if (bB) drawBodyDot(c.x + 14, c.y + 6, bB, 8.5);
+    });
+  } else if (bundle.kind === 'trinary' && bundle.barycenterPairs.length >= 1) {
+    // Outer hierarchical orbit with Solo World on one side & Nested Sub-Binary Pair on the other!
+    const [pairA, pairB] = bundle.barycenterPairs[0];
+    const pairSet = new Set([pairA, pairB]);
+    const solo = primaryBodies.find(m => !pairSet.has(m.bodyId)) ?? primaryBodies[0];
+    const pA = primaryBodies.find(m => m.bodyId === pairA) ?? primaryBodies[1];
+    const pB = primaryBodies.find(m => m.bodyId === pairB) ?? primaryBodies[2];
+
+    // Outer orbit ellipse (red hierarchical ring)
+    ctx.beginPath();
+    ctx.ellipse(schCx + 4, schCy, 52, 34, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(244, 63, 94, 0.72)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    drawBaryCross(schCx + 14, schCy);
+
+    // Solo (dominant) world near inner focus
+    if (solo) drawBodyDot(schCx + 28, schCy + 3, solo, 13.5);
+
+    // Nested sub-binary pair on opposite outer limb
+    const subCx = schCx - 46;
+    const subCy = schCy - 10;
+    ctx.save();
+    ctx.setLineDash([3, 2]);
+    ctx.beginPath();
+    ctx.arc(subCx, subCy, 19, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.78)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.restore();
+    drawBaryCross(subCx, subCy, '#38bdf8');
+    if (pA) drawBodyDot(subCx - 16, subCy - 8, pA, 8.5);
+    if (pB) drawBodyDot(subCx + 16, subCy + 8, pB, 8.5);
+  } else {
+    // Binary Pair (A + B orbiting shared barycenter)
+    ctx.beginPath();
+    ctx.ellipse(schCx, schCy, 52, 34, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    drawBaryCross(schCx, schCy);
+    if (primaryBodies[0]) drawBodyDot(schCx - 38, schCy - 10, primaryBodies[0], 13);
+    if (primaryBodies[1]) drawBodyDot(schCx + 38, schCy + 10, primaryBodies[1], 11);
+  }
+
+  // Right side of Sec 01: Group Orbital Metrics
+  const maxSmaM = Math.max(...primaryBodies.map(m => m.semiMajorAxis ?? 0));
+  const maxPerS = Math.max(...primaryBodies.map(m => Math.abs(m.orbitalPeriod ?? 0)));
+  const maxEcc = Math.max(...primaryBodies.map(m => m.eccentricity ?? 0));
+  const smaTxt =
+    maxSmaM > AU_METERS * 0.25
+      ? `${(maxSmaM / AU_METERS).toFixed(2)} AU`
+      : maxSmaM > 0
+        ? `${Math.round(maxSmaM / 1000).toLocaleString()} km`
+        : '—';
+
+  const schRows: [string, string, string][] = [
+    ['TOPOLOGY', bundle.architectureLabel, '#fbbf24'],
+    ['PRIMARY', `${primaryBodies.length} WORLDS`, '#ffffff'],
+    ['MAX SMA', smaTxt, '#e2e8f0'],
+    ['PERIOD', maxPerS > 0 ? formatDurationShort(maxPerS) : '—', '#7dd3fc'],
+    ['MAX ECC', `e = ${maxEcc.toFixed(3)}`, maxEcc >= 0.35 ? '#fbbf24' : '#cbd5e1']
+  ];
+  const srX = wx + 184;
+  const srR = wx + ww - 10;
+  schRows.forEach(([k, v, col], idx) => {
+    const ry = 98 + idx * 22;
+    ctx.textAlign = 'left';
+    ctx.font = `600 8.5px ${mono}`;
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText(k, srX, ry);
+    ctx.textAlign = 'right';
+    ctx.font = `700 9px ${mono}`;
+    ctx.fillStyle = col;
+    ctx.fillText(truncateText(ctx, v, srR - srX - 48), srR, ry);
+  });
+
+  // =========================================================================
+  // SEC 02 // MEMBER WORLD PROFILES (All Primary Bodies + Moon Counts!)
+  // =========================================================================
+  ctx.textAlign = 'left';
+  ctx.font = `700 10px ${mono}`;
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillText(`02 // MEMBER WORLD PROFILES (${primaryBodies.length})`, wx, 240);
+
+  const profTop = 248;
+  const profTotalH = 304;
+  const cardGap = 7;
+  const cardH = Math.floor((profTotalH - cardGap * (primaryBodies.length - 1)) / primaryBodies.length);
+
+  primaryBodies.forEach((mb, idx) => {
+    const cy = profTop + idx * (cardH + cardGap);
+    const accent = getPlanetColor(mb.subType);
+    const mCount = bundle.moonCountsByBodyId[mb.bodyId] ?? 0;
+    const mHasRing = (mb.rings ?? []).some(r => !/\bbelt\b/i.test(r.name));
+    const mTerra = !!mb.terraformState && mb.terraformState.toLowerCase() !== 'not terraformable';
+    const shortTag = (mb.displaySuffix || mb.displayName || '?').trim().toUpperCase();
+    const shortType = shortenWorldSubType(mb.subType);
+
+    drawRoundedRect(ctx, wx, cy, ww, cardH, 4);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.028)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.13)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Left planet-color accent stripe
+    ctx.fillStyle = accent;
+    ctx.fillRect(wx + 1, cy + 4, 3, cardH - 8);
+
+    // Header row: Planet dot + ID · Subtype on left; Moon Count pill on right
+    ctx.beginPath();
+    ctx.arc(wx + 14, cy + 15, 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = accent;
+    ctx.fill();
+
+    const moonPill = mCount === 1 ? '1 MOON' : `${mCount} MOONS`;
+    ctx.font = `700 8.5px ${mono}`;
+    const mpW = ctx.measureText(moonPill).width + 12;
+    drawRoundedRect(ctx, wx + ww - mpW - 8, cy + 6, mpW, 17, 3);
+    ctx.fillStyle = mCount > 0 ? 'rgba(56, 189, 248, 0.18)' : 'rgba(148, 163, 184, 0.10)';
+    ctx.fill();
+    ctx.strokeStyle = mCount > 0 ? 'rgba(56, 189, 248, 0.55)' : 'rgba(148, 163, 184, 0.25)';
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = mCount > 0 ? '#7dd3fc' : '#94a3b8';
+    ctx.fillText(moonPill, wx + ww - mpW * 0.5 - 8, cy + 17.5);
+
+    ctx.textAlign = 'left';
+    ctx.font = `800 10px ${mono}`;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(
+      truncateText(ctx, `${shortTag} · ${shortType}`, ww - mpW - 36),
+      wx + 24,
+      cy + 18.5
+    );
+
+    // Telemetry grid inside card
+    const radKm = mb.radius ? `${Math.round(mb.radius / 1000).toLocaleString()} km` : '—';
+    const radE = mb.radius ? `${(mb.radius / EARTH_RADIUS_M).toFixed(2)} R⊕` : '';
+    const massTxt =
+      mb.mass !== null && mb.mass !== undefined
+        ? mb.mass >= 100
+          ? `${mb.mass.toFixed(0)} M⊕`
+          : mb.mass >= 1
+            ? `${mb.mass.toFixed(2)} M⊕`
+            : `${mb.mass.toFixed(3)} M⊕`
+        : '—';
+    const tempTxt = mb.surfaceTemperature ? `${Math.round(mb.surfaceTemperature).toLocaleString()} K` : '—';
+    const gravTxt = mb.surfaceGravity ? `${(mb.surfaceGravity / 9.80665).toFixed(2)} G` : '—';
+
+    const row1Y = cy + (cardH >= 92 ? 39 : 34);
+    const col1X = wx + 12;
+    const col2X = wx + 172;
+    ctx.font = `600 8.8px ${mono}`;
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText('RAD', col1X, row1Y);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText(`${radKm}${radE ? ` (${radE})` : ''}`, col1X + 28, row1Y);
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText('MASS', col2X, row1Y);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText(massTxt, col2X + 34, row1Y);
+
+    const row2Y = row1Y + (cardH >= 92 ? 17 : 15);
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText('TMP', col1X, row2Y);
+    ctx.fillStyle = (mb.surfaceTemperature ?? 0) >= 1200 ? '#fbbf24' : '#f8fafc';
+    ctx.fillText(tempTxt, col1X + 28, row2Y);
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText('GRAV', col2X, row2Y);
+    ctx.fillStyle = (mb.surfaceGravity ?? 0) / 9.80665 >= 3.0 ? '#fb7185' : '#f8fafc';
+    ctx.fillText(gravTxt, col2X + 34, row2Y);
+
+    // Extra detail / trait line when card height permits (2–3 world layouts)
+    if (cardH >= 84) {
+      const row3Y = row2Y + 18;
+      const flags: string[] = [];
+      if (mTerra) flags.push('TERRAFORMABLE');
+      if (mHasRing) flags.push('RINGED');
+      if (mb.landable) flags.push('LANDABLE');
+      if (mb.tidalLock) flags.push('TIDAL LOCK');
+      const atmoShort = (mb.atmosphere || '').replace(/ atmosphere$/i, '').trim();
+      const line3 =
+        flags.length > 0
+          ? flags.join(' · ')
+          : atmoShort
+            ? `ATMO: ${atmoShort.toUpperCase()}`
+            : 'AIRLESS VACUUM';
+      ctx.font = `700 8.5px ${mono}`;
+      ctx.fillStyle = mTerra ? '#34d399' : mHasRing ? '#fbbf24' : mb.landable ? '#38bdf8' : '#94a3b8';
+      ctx.fillText(truncateText(ctx, line3, ww - 24), col1X, row3Y);
+    }
+
+    // Even richer 4th line for 2-world layouts (Binary Pair / Double-Terraformable Pair)
+    if (cardH >= 120) {
+      const row4Y = row2Y + 36;
+      const perS = mb.orbitalPeriod ? formatDurationShort(Math.abs(mb.orbitalPeriod)) : '—';
+      const rotS = mb.rotationPeriod ? formatDurationShort(Math.abs(mb.rotationPeriod)) : '—';
+      const bVal = mb.estimatedCurrentValue || mb.estimatedFssValue || 0;
+      const valS = bVal > 0 ? formatCredits(bVal) : '—';
+      ctx.font = `600 8.5px ${mono}`;
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText(`ORB ${perS}  ·  ROT ${rotS}  ·  EST ${valS}`, col1X, row4Y);
+    }
+  });
+
+  // =========================================================================
+  // SEC 03 // SYSTEM & SURVEY SUMMARY
+  // =========================================================================
+  ctx.textAlign = 'left';
+  ctx.font = `700 10px ${mono}`;
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillText('03 // GROUP SATELLITE & SURVEY SUMMARY', wx, 570);
+
+  drawRoundedRect(ctx, wx, 578, ww, 118, 4);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.025)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+  ctx.stroke();
+
+  const totalMoons = primaryBodies.reduce((s, m) => s + (bundle.moonCountsByBodyId[m.bodyId] ?? 0), 0);
+  const totalValue = primaryBodies.reduce(
+    (s, m) => s + (m.estimatedCurrentValue || m.estimatedFssValue || 0),
+    0
+  );
+  const { hostStar, lumSolar } = findHostStarAndInsolation(b, meta.allBodies);
+  const parentStarTxt = hostStar
+    ? `${hostStar.subType ?? 'Star'}${hostStar.starSubclass ?? ''} ${hostStar.luminosity ?? ''}${lumSolar !== null ? ` (${lumSolar >= 10 ? Math.round(lumSolar) : lumSolar.toFixed(2)} L☉)` : ''}`.trim()
+    : 'UNKNOWN HOST';
+
+  ctx.textAlign = 'left';
+  ctx.font = `600 8.8px ${mono}`;
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillText('COMBINED SATELLITES IN GROUP', wx + 14, 596);
+  ctx.font = `800 17px ${mono}`;
+  ctx.fillStyle = totalMoons > 0 ? '#fbbf24' : '#94a3b8';
+  ctx.fillText(totalMoons === 1 ? '1 MOON' : `${totalMoons} MOONS`, wx + 14, 617);
+
+  if (totalValue > 0) {
+    ctx.textAlign = 'right';
+    ctx.font = `600 8.8px ${mono}`;
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText('GROUP EST. VALUE', wx + ww - 14, 596);
+    ctx.font = `800 14px ${mono}`;
+    ctx.fillStyle = '#34d399';
+    ctx.fillText(formatCredits(totalValue), wx + ww - 14, 617);
+  }
+
+  const ringedCnt = primaryBodies.filter(m => (m.rings ?? []).some(r => !/\bbelt\b/i.test(r.name))).length;
+  const terraCnt = primaryBodies.filter(m => !!m.terraformState && m.terraformState.toLowerCase() !== 'not terraformable').length;
+  const landCnt = primaryBodies.filter(m => m.landable).length;
+  const highlightParts: string[] = [];
+  if (terraCnt > 0) highlightParts.push(`${terraCnt} TERRA`);
+  if (ringedCnt > 0) highlightParts.push(`${ringedCnt} RINGED`);
+  if (landCnt > 0) highlightParts.push(`${landCnt} LANDABLE`);
+  const highlightTxt = highlightParts.length > 0 ? highlightParts.join(' · ') : `${primaryBodies.length} CO-ORBITAL WORLDS`;
+
+  const sumRows: [string, string, string][] = [
+    ['ARRIVAL DIST', b.distanceFromArrivalLS !== null ? `${Math.round(b.distanceFromArrivalLS).toLocaleString()} ls` : '—', '#ffffff'],
+    ['PARENT STAR', parentStarTxt.slice(0, 24), '#fef08a'],
+    ['HIGHLIGHTS', highlightTxt.slice(0, 26), '#7dd3fc']
+  ];
+  sumRows.forEach(([k, v, col], idx) => {
+    const vy = 640 + idx * 17;
+    ctx.textAlign = 'left';
+    ctx.font = `600 9.5px ${mono}`;
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillText(k, wx + 14, vy);
+    ctx.textAlign = 'right';
+    ctx.font = `700 9.5px ${mono}`;
+    ctx.fillStyle = col;
+    ctx.fillText(v, wx + ww - 14, vy);
+  });
+
+  // 7) Outer optical calibration frame + film-edge credit
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(18.5, 18.5, W - 37, H - 37);
+
+  ctx.textAlign = 'right';
+  ctx.font = `600 9px ${mono}`;
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.55)';
+  ctx.fillText('C.E.P.H.E.U.S.  ·  BY 404NYANFOUND', W - 20, H - 5.5);
+  ctx.textAlign = 'left';
+}
+
 
 function renderRingHotspotBlueprintPlate(
   ctx: CanvasRenderingContext2D,
@@ -2757,6 +3635,7 @@ function renderRingHotspotBlueprintPlate(
   ctx.fillText('C.E.P.H.E.U.S.  ·  BY 404NYANFOUND', W - 20, H - 5.5);
   ctx.textAlign = 'left';
 }
+
 
 // ============================================================================
 // MODE 2: STARS, PULSARS, BLACK HOLES & SYSTEM-WIDE — OPTION C + B SOL SCALE
@@ -3761,6 +4640,7 @@ function renderStellarPressPlate(
   ctx.fillText('C.E.P.H.E.U.S.  ·  BY 404NYANFOUND', W - 20, H - 5.5);
   ctx.textAlign = 'left';
 }
+
 
 // ============================================================================
 // TEST RENDER GENERATOR (USED BY SETTINGS -> DISCORD TEST PLATE BUTTONS)

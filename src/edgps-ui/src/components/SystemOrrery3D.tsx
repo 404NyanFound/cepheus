@@ -47,6 +47,9 @@ import {
   detectExoticRemnantSystem,
   isGiantStarForLineup,
   renderGiantStarScaleLineupPlate,
+  type MultiWorldBundleData,
+  type MultiWorldCalloutAnchor,
+  type MultiWorldInsetCapture,
   type PersonalRecordBadge,
   type PhenomenonBlueprintAnchor,
   type PhenomenonInsetCapture,
@@ -220,6 +223,126 @@ import {
   applyPlanetaryPhotometry
 } from '../utils/orreryShaders';
 import { getPhenomenonZoomTargetId, resolvePhenomenonCaptureSpec } from '../utils/phenomenonFraming';
+
+interface PlanetaryMultiWorldGroupInfo {
+  kind: 'trinary' | 'double_binary' | 'binary_pair';
+  barycenterId: number;
+  primaryBodies: BodyRecord[];
+  barycenterPairs: [number, number][];
+  reasonHint: string;
+  architectureLabel: string;
+}
+
+/**
+ * Resolves whether a planet belongs to a Binary (A+B), Trinary ((A+B)+C), or Double-Binary ((A+B)+(C+D))
+ * planetary barycenter hierarchy, returning ONLY the primary co-orbital worlds (excluding moons of those worlds).
+ */
+function findPlanetaryMultiWorldGroup(
+  body: BodyRecord | null | undefined,
+  allBodies: BodyRecord[]
+): PlanetaryMultiWorldGroupInfo | null {
+  if (!body || body.category !== 'Planet' || body.parentBodyId === null || body.parentBodyId === undefined) {
+    return null;
+  }
+  const byId = new Map<number, BodyRecord>();
+  for (const x of allBodies) byId.set(x.bodyId, x);
+
+  const isStellarBary = (baryId: number): boolean => {
+    const visited = new Set<number>();
+    const stack = [baryId];
+    while (stack.length > 0) {
+      const cid = stack.pop()!;
+      if (visited.has(cid)) continue;
+      visited.add(cid);
+      for (const ch of allBodies) {
+        if (ch.parentBodyId !== cid) continue;
+        if (ch.category === 'Star') return true;
+        if (ch.category === 'Barycenter') stack.push(ch.bodyId);
+      }
+    }
+    return false;
+  };
+
+  // Climb to top-most non-stellar planetary barycenter above `body`
+  let rootBaryId: number | null = null;
+  let curParentId: number | null | undefined = body.parentBodyId;
+  const guard = new Set<number>();
+  while (curParentId !== null && curParentId !== undefined && !guard.has(curParentId)) {
+    guard.add(curParentId);
+    const par = byId.get(curParentId);
+    if (!par || par.category !== 'Barycenter' || isStellarBary(par.bodyId)) break;
+    rootBaryId = par.bodyId;
+    curParentId = par.parentBodyId;
+  }
+  if (rootBaryId === null) return null;
+
+  const subBaryIds = new Set<number>();
+  const primaryBodies: BodyRecord[] = [];
+  const stack = [rootBaryId];
+  const visited = new Set<number>();
+  while (stack.length > 0) {
+    const cid = stack.pop()!;
+    if (visited.has(cid)) continue;
+    visited.add(cid);
+    for (const ch of allBodies) {
+      if (ch.parentBodyId !== cid) continue;
+      if (ch.category === 'Barycenter') {
+        subBaryIds.add(ch.bodyId);
+        stack.push(ch.bodyId);
+      } else if (ch.category === 'Planet') {
+        primaryBodies.push(ch);
+      }
+    }
+  }
+  if (primaryBodies.length < 2) return null;
+  primaryBodies.sort((a, b) => a.bodyId - b.bodyId);
+
+  const barycenterPairs: [number, number][] = [];
+  for (const sbId of subBaryIds) {
+    const kids = primaryBodies.filter(p => p.parentBodyId === sbId);
+    if (kids.length >= 2) {
+      barycenterPairs.push([kids[0].bodyId, kids[1].bodyId]);
+    }
+  }
+
+  const tagOf = (x: BodyRecord) => (x.displaySuffix || x.displayName || String(x.bodyId)).trim().toUpperCase();
+  const names = primaryBodies.slice(0, 5).map(m => m.displaySuffix || m.displayName).join(', ');
+  if (primaryBodies.length >= 4 && subBaryIds.size >= 2) {
+    const p0 = barycenterPairs[0] ? `(${tagOf(byId.get(barycenterPairs[0][0])!)}+${tagOf(byId.get(barycenterPairs[0][1])!)})` : '(A+B)';
+    const p1 = barycenterPairs[1] ? `(${tagOf(byId.get(barycenterPairs[1][0])!)}+${tagOf(byId.get(barycenterPairs[1][1])!)})` : '(C+D)';
+    return {
+      kind: 'double_binary',
+      barycenterId: rootBaryId,
+      primaryBodies,
+      barycenterPairs,
+      reasonHint: `DOUBLE-BINARY WORLDS: ${primaryBodies.length} worlds (${names})`,
+      architectureLabel: `${p0} ↔ ${p1}`
+    };
+  }
+  if (primaryBodies.length >= 3 && subBaryIds.size >= 1) {
+    const pairSet = new Set(barycenterPairs[0] ?? []);
+    const solo = primaryBodies.find(m => !pairSet.has(m.bodyId)) ?? primaryBodies[0];
+    const pStr = barycenterPairs[0]
+      ? `(${tagOf(byId.get(barycenterPairs[0][0])!)}+${tagOf(byId.get(barycenterPairs[0][1])!)})`
+      : '(A+B)';
+    return {
+      kind: 'trinary',
+      barycenterId: rootBaryId,
+      primaryBodies,
+      barycenterPairs,
+      reasonHint: `TRINARY WORLDS: ${primaryBodies.length} worlds (${names})`,
+      architectureLabel: `${pStr} ↔ ${tagOf(solo)}`
+    };
+  }
+  return {
+    kind: 'binary_pair',
+    barycenterId: rootBaryId,
+    primaryBodies,
+    barycenterPairs: [[primaryBodies[0].bodyId, primaryBodies[1].bodyId]],
+    reasonHint: `BINARY PAIR: ${primaryBodies.map(s => s.displaySuffix || s.displayName).join(' & ')}`,
+    architectureLabel: `${tagOf(primaryBodies[0])} ↔ ${tagOf(primaryBodies[1])}`
+  };
+}
 
 // Module-level persistent snapshot memory (survives tab switching SYSTEM <-> SHIP/ARCHIVE/ATLAS/GALAXY
 // AND hydrates from saved Atlas plates in SQLite so completed systems never re-snapshot on reload!)
@@ -2425,6 +2548,32 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
         return;
       }
 
+      // 5.5) Hierarchical Planetary Multi-World Plate (Trinary / Double-Binary / Binary Pair — Option B)
+      const targetBodyForGroup = curBodies.find(b => b.bodyId === targetId);
+      const multiGroup = findPlanetaryMultiWorldGroup(targetBodyForGroup, curBodies);
+      if (
+        multiGroup &&
+        (hlUp.includes('TRINARY') ||
+          hlUp.includes('DOUBLE-BINARY') ||
+          hlUp.includes('BINARY PAIR') ||
+          tagsUp.some(t => t.includes('TRINARY') || t.includes('DOUBLE-BINARY') || t.includes('BINARY PAIR')))
+      ) {
+        startPlateCapture(
+          multiGroup.primaryBodies[0].bodyId,
+          false,
+          undefined,
+          multiGroup.reasonHint,
+          undefined,
+          false,
+          'moon_system',
+          'true_1to1',
+          multiGroup.barycenterId,
+          exMode,
+          snapshotId
+        );
+        return;
+      }
+
       // 6) Moon System Plate
       if (hlUp.includes('MOON SYSTEM') || tagsUp.some(t => /\bMOONS\b/.test(t))) {
         startPlateCapture(targetId, false, undefined, undefined, undefined, false, 'moon_system', 'true_1to1', undefined, exMode, snapshotId);
@@ -2872,6 +3021,7 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
           if (memberPlanets.length < 4 && !hasGemMoon) continue;
         }
 
+        if (!shouldAutoSnapClusterOrPair(memberPlanets, autoSnapPolicy)) continue;
         const baryKey = `${systemAddress}:hierarchy:${bary.bodyId}`;
         if (autoSnappedKeysRef.current.has(baryKey)) continue;
         autoSnappedKeysRef.current.add(baryKey);
@@ -4814,16 +4964,26 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
           // 280 km crimson/violet upper fringe) confined strictly to north/south polar magnetic ovals — zero hat/crown rim!
           const auroraPhen = auroraPhenByBody.get(n.body.bodyId);
           if (pTex.auroraProfile || auroraPhen) {
-            const isGasAurora = (auroraPhen?.shaderParam ?? 0) > 0.5 || (n.body.subType ?? '').toLowerCase().includes('gas giant');
+            const sp = auroraPhen?.shaderParam ?? ((n.body.subType ?? '').toLowerCase().includes('gas giant') ? 1.0 : 0.0);
+            const [heroColA, heroColB] =
+              sp >= 0.9
+                ? [0x38bdf8, 0xc084fc] // H₂ UV-Violet (Gas Giants)
+                : sp >= 0.65
+                  ? [0x6366f1, 0xa855f7] // Ar II Violet-Blue (Argon worlds)
+                  : sp >= 0.4
+                    ? [0x22d3ee, 0xa855f7] // NH/CH Cyan-Violet (Ammonia/Methane)
+                    : sp >= 0.15
+                      ? [0xfb7185, 0xc084fc] // CO₂⁺ Crimson-UV (CO₂ worlds)
+                      : [0x10b981, 0xf43f5e]; // O/N Emerald 558nm + Crimson 630nm
             const ap = pTex.auroraProfile ?? {
-              colorA: isGasAurora ? 0x38bdf8 : 0x10b981,
-              colorB: isGasAurora ? 0xc084fc : 0xf43f5e,
+              colorA: heroColA,
+              colorB: heroColB,
               intensity: 1.0
             };
             const isHeroAurora = !!auroraPhen;
             const dynInt = auroraPhen?.intensity ?? 0.65;
-            const colA = isHeroAurora ? (isGasAurora ? 0x38bdf8 : 0x10b981) : ap.colorA;
-            const colB = isHeroAurora ? (isGasAurora ? 0xc084fc : 0xf43f5e) : ap.colorB;
+            const colA = isHeroAurora ? heroColA : ap.colorA;
+            const colB = isHeroAurora ? heroColB : ap.colorB;
             const inten = isHeroAurora ? (0.68 + dynInt * 0.72) : ap.intensity;
 
             const shellGeo = new THREE.SphereGeometry(n.visualRadius, 56, 40);
@@ -8274,12 +8434,125 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
 
               const cbMult = activePlate.reasonHint?.startsWith('PHENOMENON:circumbin:') ? 2.15 : 1.18;
               portraitDist = Math.max(portraitDist, computeFitDistanceForExtent(clusterSpan * cbMult));
+            } else if (!isStarCluster) {
+              // Exact Blueprint-Window 3D Vertex Fit for Planetary Moon Systems, Binary Pairs & Trinary/Quad Worlds!
+              // Measures the ACTUAL 3D world-space vertices of all kept orbit ellipses + member spheres under the
+              // barycenter (or host planet), centers on the true geometric midpoint (eliminating off-center drift
+              // & double-counted diameters), and projects onto the exact 69%-wide Blueprint optical window!
+              const lineRoot =
+                activePlate.bundleBarycenterId !== undefined
+                  ? (animatedNodes.find(a => a.node.body.bodyId === activePlate.bundleBarycenterId)?.pivot ?? plateEntry.pivot)
+                  : plateEntry.pivot;
+              lineRoot.updateMatrixWorld(true);
+
+              const samplePts: THREE.Vector3[] = [];
+              const tmpV = new THREE.Vector3();
+              const addSphereBounds = (c: THREE.Vector3, rad: number) => {
+                const r = Math.max(rad, 1e-4);
+                samplePts.push(
+                  new THREE.Vector3(c.x + r, c.y, c.z),
+                  new THREE.Vector3(c.x - r, c.y, c.z),
+                  new THREE.Vector3(c.x, c.y + r, c.z),
+                  new THREE.Vector3(c.x, c.y - r, c.z),
+                  new THREE.Vector3(c.x, c.y, c.z + r),
+                  new THREE.Vector3(c.x, c.y, c.z - r)
+                );
+              };
+
+              addSphereBounds(pWp, plateEntry.node.visualRadius * (hasRing ? 2.4 : 1.35));
+              for (const m of clusterMembers) {
+                addSphereBounds(m.pos, m.rad * 1.45);
+              }
+              lineRoot.traverse(child => {
+                if (
+                  (child instanceof THREE.Line || child instanceof THREE.LineLoop) &&
+                  !child.userData?.hideInPlate &&
+                  !child.userData?.isRingHotspotOverlay
+                ) {
+                  const posAttr = child.geometry?.getAttribute?.('position');
+                  if (posAttr && posAttr.count > 0) {
+                    const stride = Math.max(1, Math.floor(posAttr.count / 48));
+                    for (let i = 0; i < posAttr.count; i += stride) {
+                      tmpV.fromBufferAttribute(posAttr, i).applyMatrix4(child.matrixWorld);
+                      samplePts.push(tmpV.clone());
+                    }
+                  }
+                }
+              });
+
+              // Compute true 3D bounding box midpoint of the bundled system / moon group
+              const boxMin = new THREE.Vector3(Infinity, Infinity, Infinity);
+              const boxMax = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
+              for (const pt of samplePts) {
+                if (pt.x < boxMin.x) boxMin.x = pt.x;
+                if (pt.y < boxMin.y) boxMin.y = pt.y;
+                if (pt.z < boxMin.z) boxMin.z = pt.z;
+                if (pt.x > boxMax.x) boxMax.x = pt.x;
+                if (pt.y > boxMax.y) boxMax.y = pt.y;
+                if (pt.z > boxMax.z) boxMax.z = pt.z;
+              }
+              if (activePlate.bundleBarycenterId !== undefined && Number.isFinite(boxMin.x)) {
+                pWp.copy(boxMin).add(boxMax).multiplyScalar(0.5);
+              }
+
+              // For bundled binary/trinary/quad worlds, orient camera broadside-oblique to the widest pair
+              // separation so the worlds stretch cleanly across the wide horizontal axis instead of stacking!
+              if (activePlate.bundleBarycenterId !== undefined && clusterMembers.length >= 2) {
+                let bestA = clusterMembers[0];
+                let bestB = clusterMembers[1];
+                let bestD2 = -1;
+                for (let i = 0; i < clusterMembers.length; i++) {
+                  for (let j = i + 1; j < clusterMembers.length; j++) {
+                    const d2 = clusterMembers[i].pos.distanceToSquared(clusterMembers[j].pos);
+                    if (d2 > bestD2) {
+                      bestD2 = d2;
+                      bestA = clusterMembers[i];
+                      bestB = clusterMembers[j];
+                    }
+                  }
+                }
+                const sep = new THREE.Vector3().subVectors(bestB.pos, bestA.pos);
+                if (sep.lengthSq() > 1e-8) {
+                  // Place camera ~75° off the pair axis (slightly oblique so orbital depth still reads!)
+                  desiredPortraitYaw = Math.atan2(sep.x, sep.z) + Math.PI * 0.44;
+                }
+              }
+
+              portraitPitch = 0.50;
+
+              // Exact frustum projection of every sampled 3D vertex into the Planet Blueprint optical window
+              // Left optical window = 69.06% of 16:9 width (target ~88% fill -> 0.608 half-NDC),
+              // Clear vertical window between header & caption = 67.6% of height (target ~83% fill -> 0.560 half-NDC)
+              const vFovRad = (camera.fov * Math.PI) / 180;
+              const tanHalfV = Math.tan(vFovRad / 2);
+              const tanHalfH = tanHalfV * Math.max(0.65, camera.aspect);
+              const hasOptionBInsets = activePlate.bundleBarycenterId !== undefined;
+              const effTanH = tanHalfH * (hasOptionBInsets ? 0.565 : 0.605);
+              const effTanV = tanHalfV * (hasOptionBInsets ? 0.525 : 0.555);
+
+              const cosP = Math.cos(portraitPitch);
+              const sinP = Math.sin(portraitPitch);
+              const cosY = Math.cos(desiredPortraitYaw);
+              const sinY = Math.sin(desiredPortraitYaw);
+              const camF = new THREE.Vector3(cosP * sinY, sinP, cosP * cosY);
+              const camR = new THREE.Vector3(cosY, 0, -sinY);
+              const camU = new THREE.Vector3(-sinP * sinY, cosP, -sinP * cosY);
+
+              let tightDist = portraitDist;
+              for (const pt of samplePts) {
+                tmpV.subVectors(pt, pWp);
+                const rx = Math.abs(tmpV.dot(camR));
+                const ry = Math.abs(tmpV.dot(camU));
+                const rz = tmpV.dot(camF);
+                const dReq = Math.max(rx / effTanH, ry / effTanV) + rz;
+                if (dReq > tightDist) tightDist = dReq;
+              }
+              portraitDist = Math.max(portraitDist, tightDist * 1.04);
             } else {
-              let moonSpan = plateEntry.node.visualRadius * (isStarCluster ? 1.4 : 3.0);
+              let moonSpan = plateEntry.node.visualRadius * 1.4;
               for (const a of animatedNodes) {
                 const bid = a.node.body.bodyId;
                 if (activePlate.moonBodyIds.has(bid)) {
-                  // Never add the host body's OWN orbit around its parent star into moonSpan!
                   if (bid === activePlate.bodyId) continue;
                   a.pivot.getWorldPosition(childWp);
                   const d = pWp.distanceTo(childWp) + a.node.visualRadius;
@@ -8288,9 +8561,8 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
                   if (apo > moonSpan) moonSpan = apo;
                 }
               }
-              // Planet Blueprint uses a 70%-wide window (1.58× pad); Star Clusters use full 16:9 Option C stage (1.42× pad)
-              portraitDist = Math.max(portraitDist, computeFitDistanceForExtent(moonSpan * (isStarCluster ? 1.42 : 1.58)));
-              portraitPitch = isStarCluster ? 0.42 : 0.48;
+              portraitDist = Math.max(portraitDist, computeFitDistanceForExtent(moonSpan * 1.42));
+              portraitPitch = 0.42;
             }
           }
 
@@ -9136,6 +9408,338 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
               }
             }
 
+            // Option B Multi-World Telemetry Plate Data + Synchronous GPU Telephoto Zoom Insets!
+            // Triggers for TRINARY WORLDS, DOUBLE-BINARY WORLDS, BINARY PAIR, and DOUBLE TERRAFORMABLE PAIR plates!
+            let multiWorldBundle: MultiWorldBundleData | null = null;
+            if (
+              activePlate.body.category === 'Planet' &&
+              activePlate.frameMode === 'moon_system' &&
+              !phenomenonInsetCaptures
+            ) {
+              const hintStr = activePlate.reasonHint ?? '';
+              const isBundledDance =
+                hintStr.startsWith('TRINARY WORLDS:') ||
+                hintStr.startsWith('DOUBLE-BINARY WORLDS:') ||
+                hintStr.startsWith('BINARY PAIR:');
+              const isDoubleTerraPlate =
+                analysis.tags.some(t => t.includes('DOUBLE TERRAFORMABLE PAIR') || t.includes('TERRAFORMABLE MOON OF TERRA'));
+
+              let mwKind: MultiWorldBundleData['kind'] | null = null;
+              let mwArchLabel = '';
+              let mwPrimaries: BodyRecord[] = [];
+              let mwPairs: [number, number][] = [];
+
+              if (isBundledDance) {
+                const grp = findPlanetaryMultiWorldGroup(activePlate.body, bodiesRef.current);
+                if (grp && grp.primaryBodies.length >= 2) {
+                  mwKind = grp.kind;
+                  mwArchLabel = grp.architectureLabel;
+                  mwPrimaries = grp.primaryBodies;
+                  mwPairs = grp.barycenterPairs;
+                }
+              } else if (isDoubleTerraPlate) {
+                const allCur = bodiesRef.current;
+                let hostP = activePlate.body;
+                let terraMoons = isBodyTerraformableOrElw(hostP) ? getTerraformableChildMoons(hostP, allCur) : [];
+                if (terraMoons.length === 0 && hostP.parentBodyId !== null && hostP.parentBodyId !== undefined) {
+                  const par = allCur.find(x => x.bodyId === hostP.parentBodyId);
+                  if (par && par.category === 'Planet' && isBodyTerraformableOrElw(par)) {
+                    hostP = par;
+                    terraMoons = getTerraformableChildMoons(hostP, allCur);
+                  }
+                }
+                if (terraMoons.length > 0) {
+                  mwKind = 'double_terra';
+                  const hTag = (hostP.displaySuffix || hostP.displayName).trim().toUpperCase();
+                  const mTags = terraMoons.map(m => (m.displaySuffix || m.displayName).trim().toUpperCase()).join('+');
+                  mwArchLabel = `${hTag} ← ${mTags}`;
+                  mwPrimaries = [hostP, ...terraMoons];
+                }
+              }
+
+              if (mwKind && mwPrimaries.length >= 2) {
+                const allCur = bodiesRef.current;
+                const moonCountsByBodyId: Record<number, number> = {};
+                for (const mp of mwPrimaries) {
+                  const cBary = new Set(
+                    allCur.filter(x => x.category === 'Barycenter' && x.parentBodyId === mp.bodyId).map(x => x.bodyId)
+                  );
+                  moonCountsByBodyId[mp.bodyId] = allCur.filter(
+                    x =>
+                      x.category === 'Planet' &&
+                      x.bodyId !== mp.bodyId &&
+                      (x.parentBodyId === mp.bodyId ||
+                        (x.parentBodyId !== null && x.parentBodyId !== undefined && cBary.has(x.parentBodyId)))
+                  ).length;
+                }
+
+                // Helper to project any 3D world position to UV on the wide WebGL frame
+                const wideCamPosMw = camera.position.clone();
+                const wideCamTargetMw = camRef.current.target.clone();
+                const wideCamQuatMw = camera.quaternion.clone();
+                const wideCamNearMw = camera.near;
+                const wideCamFarMw = camera.far;
+                const camUpMw = new THREE.Vector3(0, 1, 0).applyQuaternion(wideCamQuatMw).normalize();
+                const projectMwUv = (wp: THREE.Vector3) => {
+                  const ndc = wp.clone().project(camera);
+                  return {
+                    u: Math.max(0.03, Math.min(0.97, (ndc.x + 1) * 0.5)),
+                    v: Math.max(0.04, Math.min(0.96, (1 - ndc.y) * 0.5))
+                  };
+                };
+                const getMwWorldPos = (bid: number, out: THREE.Vector3): boolean => {
+                  const nd = animatedNodes.find(a => a.node.body.bodyId === bid);
+                  if (!nd) return false;
+                  nd.pivot.getWorldPosition(out);
+                  return true;
+                };
+                const getMwVisRad = (bid: number): number => {
+                  const nd = animatedNodes.find(a => a.node.body.bodyId === bid);
+                  return nd?.node.visualRadius ?? 0.05;
+                };
+
+                const anchors: MultiWorldCalloutAnchor[] = [];
+                for (const mp of mwPrimaries) {
+                  const wp = new THREE.Vector3();
+                  if (!getMwWorldPos(mp.bodyId, wp)) continue;
+                  const uv = projectMwUv(wp);
+                  const mCnt = moonCountsByBodyId[mp.bodyId] ?? 0;
+                  anchors.push({
+                    bodyId: mp.bodyId,
+                    shortTag: (mp.displaySuffix || mp.displayName || String(mp.bodyId)).trim().toUpperCase(),
+                    subLabel: `${(mp.subType ?? 'Planet').toUpperCase()}${mCnt > 0 ? ` · ${mCnt}M` : ''}`,
+                    accentHex: getPlanetColor(mp.subType),
+                    u: uv.u,
+                    v: uv.v
+                  });
+                }
+
+                // Select up to 2 crisp telephoto zoom inset targets:
+                // - Trinary (A+B)+C -> Inset 1: Solo/dominant world C, Inset 2: Nested binary sub-pair A <-> B
+                // - Double-Binary (A+B)+(C+D) -> Inset 1: Pair A <-> B, Inset 2: Pair C <-> D
+                // - Binary Pair / Double-Terra -> Inset 1: World A, Inset 2: World B
+                interface MwInsetCand {
+                  bodyIds: number[];
+                  worldPos: THREE.Vector3;
+                  closeDist: number;
+                  headerLabel: string;
+                  subLabel: string;
+                  accentHex: string;
+                  sourceUv: { u: number; v: number };
+                  hasRing: boolean;
+                  pairSepDir?: THREE.Vector3;
+                }
+                const mwInsetCands: MwInsetCand[] = [];
+                const buildSingleCand = (mp: BodyRecord): MwInsetCand | null => {
+                  const wp = new THREE.Vector3();
+                  if (!getMwWorldPos(mp.bodyId, wp)) return null;
+                  const rVis = getMwVisRad(mp.bodyId);
+                  const mpRings = (mp.rings ?? []).filter(r => !/\bbelt\b/i.test(r.name));
+                  const mpHasRing = mpRings.length > 0;
+                  let ringMult = 1.0;
+                  if (mpHasRing && rVis > 0) {
+                    const maxRM = Math.max(...mpRings.map(r => r.outerRad || 0));
+                    if (maxRM > 0) {
+                      ringMult = Math.max(1.8, Math.min(4.8, (maxRM / TRUE_1TO1_METERS_PER_UNIT) / rVis));
+                    }
+                  }
+                  const tag = (mp.displaySuffix || mp.displayName || '?').trim().toUpperCase();
+                  const shortT = (mp.subType ?? 'Planet')
+                    .replace(/^Sudarsky class /i, 'Class ')
+                    .replace(/Gas giant with water based life/i, 'Water-Life')
+                    .replace(/Gas giant with ammonia based life/i, 'Ammonia-Life')
+                    .replace(/ gas giant$/i, ' Giant')
+                    .replace(/High metal content body/i, 'HMC')
+                    .replace(/Earthlike body/i, 'ELW')
+                    .replace(/Rocky ice body/i, 'Rocky Ice')
+                    .replace(/Rocky body/i, 'Rocky')
+                    .replace(/Icy body/i, 'Icy')
+                    .toUpperCase();
+                  const mCnt = moonCountsByBodyId[mp.bodyId] ?? 0;
+                  const radKm = mp.radius ? `${Math.round(mp.radius / 1000).toLocaleString()} km` : '';
+                  const tmpK = mp.surfaceTemperature ? `${Math.round(mp.surfaceTemperature).toLocaleString()} K` : '';
+                  const subParts = [radKm, tmpK, mCnt === 1 ? '1 MOON' : `${mCnt} MOONS`, mpHasRing ? 'RINGED' : ''].filter(Boolean);
+                  return {
+                    bodyIds: [mp.bodyId],
+                    worldPos: wp,
+                    closeDist: Math.max(0.004, rVis * (mpHasRing ? Math.max(3.6, ringMult * 2.25) : 3.25)),
+                    headerLabel: `MAGNIFIED // ${tag} · ${shortT}`,
+                    subLabel: subParts.join(' · '),
+                    accentHex: getPlanetColor(mp.subType),
+                    sourceUv: projectMwUv(wp),
+                    hasRing: mpHasRing
+                  };
+                };
+
+                const pushPairOrSingles = (idA: number, idB: number) => {
+                  const bA = mwPrimaries.find(x => x.bodyId === idA);
+                  const bB = mwPrimaries.find(x => x.bodyId === idB);
+                  if (!bA || !bB) return;
+                  const wpA = new THREE.Vector3();
+                  const wpB = new THREE.Vector3();
+                  if (!getMwWorldPos(idA, wpA) || !getMwWorldPos(idB, wpB)) return;
+                  const sep = wpA.distanceTo(wpB);
+                  const rA = getMwVisRad(idA);
+                  const rB = getMwVisRad(idB);
+                  // Only combine into a single pair inset if the two worlds are close enough
+                  // (sep <= 14× sum of radii) for BOTH globes to be clearly visible side-by-side!
+                  // Wide pairs (e.g., 3M km apart) get individual close-up portraits so smaller worlds aren't 1px specks!
+                  if (sep <= (rA + rB) * 14.0) {
+                    const mid = wpA.clone().add(wpB).multiplyScalar(0.5);
+                    const tA = (bA.displaySuffix || bA.displayName || '?').trim().toUpperCase();
+                    const tB = (bB.displaySuffix || bB.displayName || '?').trim().toUpperCase();
+                    const mTot = (moonCountsByBodyId[idA] ?? 0) + (moonCountsByBodyId[idB] ?? 0);
+                    const sepKm = sep > 0 ? `${Math.round((sep * TRUE_1TO1_METERS_PER_UNIT) / 1000).toLocaleString()} km SEP` : '';
+                    const subParts = [
+                      sepKm,
+                      `${Math.round(bA.surfaceTemperature ?? 0)}K / ${Math.round(bB.surfaceTemperature ?? 0)}K`,
+                      mTot > 0 ? `${mTot} MOONS` : ''
+                    ].filter(Boolean);
+                    const sepDir = wpB.clone().sub(wpA);
+                    if (sepDir.lengthSq() > 1e-10) sepDir.normalize();
+                    mwInsetCands.push({
+                      bodyIds: [idA, idB],
+                      worldPos: mid,
+                      closeDist: Math.max(0.006, sep * 1.38 + Math.max(rA, rB) * 2.2, (rA + rB) * 3.2),
+                      headerLabel: `MAGNIFIED // ${tA} ↔ ${tB} BINARY`,
+                      subLabel: subParts.join(' · '),
+                      accentHex: '#38bdf8',
+                      sourceUv: projectMwUv(mid),
+                      hasRing:
+                        (bA.rings ?? []).some(r => !/\bbelt\b/i.test(r.name)) ||
+                        (bB.rings ?? []).some(r => !/\bbelt\b/i.test(r.name)),
+                      pairSepDir: sepDir.lengthSq() > 0.5 ? sepDir : undefined
+                    });
+                  } else {
+                    const cA = buildSingleCand(bA);
+                    const cB = buildSingleCand(bB);
+                    if (cA) mwInsetCands.push(cA);
+                    if (cB) mwInsetCands.push(cB);
+                  }
+                };
+
+                if (mwKind === 'trinary' && mwPairs.length >= 1) {
+                  const [pA, pB] = mwPairs[0];
+                  const pairSet = new Set([pA, pB]);
+                  const solo = mwPrimaries.find(m => !pairSet.has(m.bodyId)) ?? mwPrimaries[0];
+                  const cSolo = buildSingleCand(solo);
+                  if (cSolo) mwInsetCands.push(cSolo);
+                  pushPairOrSingles(pA, pB);
+                } else if (mwKind === 'double_binary' && mwPairs.length >= 2) {
+                  pushPairOrSingles(mwPairs[0][0], mwPairs[0][1]);
+                  pushPairOrSingles(mwPairs[1][0], mwPairs[1][1]);
+                } else {
+                  const c1 = buildSingleCand(mwPrimaries[0]);
+                  const c2 = buildSingleCand(mwPrimaries[1]);
+                  if (c1) mwInsetCands.push(c1);
+                  if (c2) mwInsetCands.push(c2);
+                }
+
+                const builtMwInsets: MultiWorldInsetCapture[] = [];
+                if (mwInsetCands.length > 0) {
+                  // Snapshot the wide WebGL frame FIRST before reusing renderer.domElement for telephoto insets!
+                  const wideCopy = document.createElement('canvas');
+                  wideCopy.width = renderer.domElement.width;
+                  wideCopy.height = renderer.domElement.height;
+                  const wCtx = wideCopy.getContext('2d');
+                  if (wCtx) wCtx.drawImage(renderer.domElement, 0, 0);
+                  wideBackdropCanvas = wideCopy;
+
+                  // Hide orbital lines & 1:1 star-glint beacons during zoomed close-up photography
+                  const hiddenMwLines: { obj: THREE.Object3D; prev: boolean }[] = [];
+                  scene.traverse(obj => {
+                    if ((obj instanceof THREE.Line || obj instanceof THREE.LineLoop) && obj.visible) {
+                      hiddenMwLines.push({ obj, prev: obj.visible });
+                      obj.visible = false;
+                    }
+                  });
+                  for (const bc of oneToOneBeacons) {
+                    if (bc.sprite.visible) {
+                      hiddenMwLines.push({ obj: bc.sprite, prev: true });
+                      bc.sprite.visible = false;
+                    }
+                  }
+
+                  const insetW = 640;
+                  const insetH = 400;
+                  try {
+                    renderer.setPixelRatio(1);
+                    renderer.setSize(insetW, insetH, false);
+                    camera.aspect = insetW / insetH;
+
+                    for (const cand of mwInsetCands.slice(0, 4)) {
+                      const wideDistCand = Math.max(1e-4, wideCamPosMw.distanceTo(cand.worldPos));
+                      const closeDist = Math.max(1e-4, Math.min(cand.closeDist, wideDistCand * 0.48));
+                      const zoomRatio = wideDistCand / closeDist;
+                      const zoomBadge =
+                        zoomRatio >= 10 ? `${Math.round(zoomRatio)}× ZOOM` : `${zoomRatio.toFixed(1)}× ZOOM`;
+
+                      const viewDir = wideCamPosMw.clone().sub(cand.worldPos);
+                      if (viewDir.lengthSq() < 1e-6) viewDir.set(0, 0.35, 1);
+                      viewDir.normalize();
+                      // For close binary pair insets, swing perpendicular to the pair axis so A & B sit
+                      // cleanly side-by-side horizontally instead of stacked vertically!
+                      if (cand.pairSepDir) {
+                        const perp = new THREE.Vector3().crossVectors(cand.pairSepDir, camUpMw);
+                        if (perp.lengthSq() > 1e-4) {
+                          perp.normalize();
+                          if (perp.dot(viewDir) < 0) perp.negate();
+                          viewDir.copy(perp).addScaledVector(camUpMw, 0.22).normalize();
+                        }
+                      } else if (cand.hasRing) {
+                        viewDir.addScaledVector(camUpMw, 0.28).normalize();
+                      }
+
+                      camRef.current.target.copy(cand.worldPos);
+                      camera.position.copy(cand.worldPos).addScaledVector(viewDir, closeDist);
+                      camera.lookAt(cand.worldPos);
+                      camera.near = Math.max(1e-6, closeDist * 0.004);
+                      camera.far = Math.max(100000, closeDist * 2000);
+                      camera.updateProjectionMatrix();
+                      camera.updateMatrixWorld(true);
+
+                      renderSceneWithLensing();
+
+                      const insCanvas = document.createElement('canvas');
+                      insCanvas.width = insetW;
+                      insCanvas.height = insetH;
+                      const iCtx = insCanvas.getContext('2d');
+                      if (iCtx) iCtx.drawImage(renderer.domElement, 0, 0);
+
+                      builtMwInsets.push({
+                        bodyIds: cand.bodyIds,
+                        headerLabel: cand.headerLabel,
+                        subLabel: cand.subLabel,
+                        zoomBadge,
+                        sourceUv: cand.sourceUv,
+                        accentHex: cand.accentHex,
+                        canvas: insCanvas
+                      });
+                    }
+                  } finally {
+                    for (const h of hiddenMwLines) h.obj.visible = h.prev;
+                    camRef.current.target.copy(wideCamTargetMw);
+                    camera.position.copy(wideCamPosMw);
+                    camera.quaternion.copy(wideCamQuatMw);
+                    camera.near = wideCamNearMw;
+                    camera.far = wideCamFarMw;
+                    camera.updateProjectionMatrix();
+                    camera.updateMatrixWorld(true);
+                  }
+                }
+
+                multiWorldBundle = {
+                  kind: mwKind,
+                  architectureLabel: mwArchLabel,
+                  primaryBodies: mwPrimaries,
+                  moonCountsByBodyId,
+                  barycenterPairs: mwPairs,
+                  anchors,
+                  insets: builtMwInsets
+                };
+              }
+            }
+
             plateCanvas = compositeNasaTelemetryPlateCanvas(wideBackdropCanvas, {
               systemName: pm.systemName,
               systemDisplayName: pm.systemDisplayName || pm.systemName,
@@ -9150,7 +9754,8 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
               captureScaleMode: scaleMode,
               ringBlueprintAnchors,
               phenomenonBlueprintAnchors,
-              phenomenonInsetCaptures
+              phenomenonInsetCaptures,
+              multiWorldBundle
             });
           } finally {
             renderer.setPixelRatio(prevPixelRatio);
@@ -11369,6 +11974,44 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
                           <span className="text-[9px] px-1 rounded bg-cyan-500/20 text-cyan-300 shrink-0">OPT B</span>
                         </button>
                       )}
+                      {selValid && selValid.category === 'Planet' && (() => {
+                        const mwGrp = findPlanetaryMultiWorldGroup(selValid, bodies);
+                        if (!mwGrp) return null;
+                        const labelPrefix =
+                          mwGrp.kind === 'double_binary'
+                            ? '👑 Double-Binary Worlds'
+                            : mwGrp.kind === 'trinary'
+                              ? '👑 Trinary Worlds'
+                              : '👑 Binary World Pair';
+                        const membersLbl = mwGrp.primaryBodies
+                          .map(m => (m.displaySuffix || m.displayName).trim())
+                          .join(' · ');
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPlateMenuOpen(false);
+                              startPlateCapture(
+                                mwGrp.primaryBodies[0].bodyId,
+                                false,
+                                undefined,
+                                mwGrp.reasonHint,
+                                undefined,
+                                undefined,
+                                'moon_system',
+                                'true_1to1',
+                                mwGrp.barycenterId,
+                                plateDest
+                              );
+                            }}
+                            className="w-full text-left px-2 py-1.5 rounded hover:bg-amber-500/20 text-amber-200 flex items-center justify-between gap-2 cursor-pointer"
+                            title="Option B Multi-World Annotated Plate with telephoto zoom insets, hierarchical orbit diagram & member world profiles"
+                          >
+                            <span className="truncate font-bold">{labelPrefix} ({membersLbl})</span>
+                            <span className="text-[9px] px-1 rounded bg-amber-500/20 text-amber-300 shrink-0">OPT B</span>
+                          </button>
+                        );
+                      })()}
                       {selValid && selMoonCount >= 1 && (() => {
                         const terraMoons = isBodyTerraformableOrElw(selValid)
                           ? getTerraformableChildMoons(selValid, bodies)
