@@ -352,7 +352,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="text-[11px] mono font-bold tracking-wider mt-0.5" style={{ color: 'var(--t-accent)' }}>
                 Cartographic Exploration, Planetary Hierarchy &amp; Exoplanet Utility Suite
               </div>
-              <div className="text-[11px] mono text-zinc-400">v2.2 · Created by 404NyanFound · Hidden automatically in Stream Mode</div>
+              <div className="text-[11px] mono text-zinc-400">v2.2.1 · Created by 404NyanFound · Hidden automatically in Stream Mode</div>
             </div>
           </div>
           <button onClick={onClose} className="p-1.5 rounded border text-zinc-300 hover:text-white hover:bg-white/10 cursor-pointer" style={{ borderColor: 'var(--t-border-subtle)' }}>
