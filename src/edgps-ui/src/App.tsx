@@ -2041,7 +2041,14 @@ export function App() {
           {/* Left: Atomic Clock + Mission Elapsed Time, Flight Phase Annunciator, Fuel & Vehicle State */}
           <div className="flex items-center gap-2.5 shrink-0">
             <AtomicClockPill
-              missionStartIso={atlas?.expeditions?.find(e => !e.endedAt)?.startedAt ?? null}
+              missionStartIso={(() => {
+                const exps = atlas?.expeditions ?? [];
+                const logged = exps.filter(e => !e.isCareerSummary && e.id > 0);
+                const active = logged.length > 0
+                  ? logged.find(e => !e.endedAt)
+                  : exps.find(e => !e.endedAt);
+                return active?.startedAt ?? null;
+              })()}
             />
 
             {/* NASA Flight Phase Annunciator */}
@@ -2434,7 +2441,14 @@ export function App() {
         <GalaxyMap3D
           active={mode === 'galaxy'}
           showRegions={showGalacticRegions}
-          activeExpeditionStartedAt={atlas?.expeditions?.find(e => !e.endedAt)?.startedAt ?? null}
+          activeExpeditionStartedAt={(() => {
+            const exps = atlas?.expeditions ?? [];
+            const logged = exps.filter(e => !e.isCareerSummary && e.id > 0);
+            const active = logged.length > 0
+              ? logged.find(e => !e.endedAt)
+              : exps.find(e => !e.endedAt);
+            return active?.startedAt ?? null;
+          })()}
           systems={systems}
           edsmAnchors={visibleAnchors}
           showAnchors={settings?.edsm.showAnchorsOnMap ?? true}

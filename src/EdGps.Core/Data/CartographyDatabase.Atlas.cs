@@ -467,7 +467,7 @@ public sealed partial class CartographyDatabase
         var list = new List<ExpeditionRecord>();
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT Id, Name, StartedAt, EndedAt, Notes FROM Expeditions ORDER BY StartedAt DESC;";
+        cmd.CommandText = "SELECT Id, Name, StartedAt, EndedAt, Notes FROM Expeditions ORDER BY StartedAt DESC, Id DESC;";
         using var r = cmd.ExecuteReader();
         while (r.Read())
         {
@@ -519,39 +519,84 @@ public sealed partial class CartographyDatabase
             list.Add(exp);
         }
 
-        // Always provide an automatic "Current Archive Survey" entry if no manual expeditions exist yet
-        if (list.Count == 0)
+        // Assign chronological 1-based expedition numbers (earliest StartedAt = EXP-01)
+        var chronological = list.OrderBy(e => e.StartedAt).ThenBy(e => e.Id).ToList();
+        for (var i = 0; i < chronological.Count; i++)
         {
-            using var all = conn.CreateCommand();
-            all.CommandText = "SELECT MIN(Timestamp), MAX(Timestamp), COUNT(*), COUNT(DISTINCT SystemAddress), COALESCE(SUM(JumpDist), 0) FROM JumpHistory;";
-            using var ar = all.ExecuteReader();
-            if (ar.Read() && ar.GetInt32(2) > 0)
+            chronological[i].ExpeditionNumber = i + 1;
+        }
+
+        // Always append the lifetime "Full Career Archive" summary whenever jump history exists
+        using var all = conn.CreateCommand();
+        all.CommandText = "SELECT MIN(Timestamp), MAX(Timestamp), COUNT(*), COUNT(DISTINCT SystemAddress), COALESCE(SUM(JumpDist), 0) FROM JumpHistory;";
+        using var ar = all.ExecuteReader();
+        if (ar.Read() && ar.GetInt32(2) > 0)
+        {
+            var st = GetStats();
+            list.Add(new ExpeditionRecord
             {
-                var st = GetStats();
-                list.Add(new ExpeditionRecord
-                {
-                    Id = 0,
-                    Name = "Cepheid Horizon — Full Archive Survey",
-                    StartedAt = ParseIso(ar, 0) ?? DateTime.UtcNow,
-                    EndedAt = null,
-                    Notes = "Automatically computed across all imported jump logs.",
-                    JumpCount = ar.GetInt32(2),
-                    SystemsCount = ar.GetInt32(3),
-                    TotalDistanceLy = ar.GetDouble(4),
-                    TerraformablesFound = st.TotalTerraformables,
-                    EstimatedValue = st.TotalEstimatedValue
-                });
-            }
+                Id = 0,
+                ExpeditionNumber = 0,
+                IsCareerSummary = true,
+                Name = "Cepheid Horizon — Full Career Archive",
+                StartedAt = ParseIso(ar, 0) ?? DateTime.UtcNow,
+                EndedAt = null,
+                Notes = "Automatically computed across all imported commander jump logs.",
+                JumpCount = ar.GetInt32(2),
+                SystemsCount = ar.GetInt32(3),
+                TotalDistanceLy = ar.GetDouble(4),
+                TerraformablesFound = st.TotalTerraformables,
+                EstimatedValue = st.TotalEstimatedValue
+            });
         }
 
         return list;
     }
 
-    public async Task<long> CreateExpeditionAsync(string name, DateTime startedAt, DateTime? endedAt, string notes, CancellationToken ct = default)
+    public async Task<long> CreateExpeditionAsync(
+        string name,
+        DateTime startedAt,
+        DateTime? endedAt,
+        string notes,
+        bool closeActiveExpeditions = true,
+        CancellationToken ct = default)
     {
+        var startUtc = startedAt.ToUniversalTime();
+        DateTime? endUtc = endedAt.HasValue
+            ? (endedAt.Value.ToUniversalTime() < startUtc ? startUtc : endedAt.Value.ToUniversalTime())
+            : null;
+
         long id = 0;
         await ExecuteWriteTransactionAsync((conn, tx) =>
         {
+            if (closeActiveExpeditions && !endUtc.HasValue)
+            {
+                var closeAt = startUtc.AddSeconds(-1);
+                using var openCmd = conn.CreateCommand();
+                openCmd.Transaction = tx;
+                openCmd.CommandText = "SELECT Id, StartedAt FROM Expeditions WHERE EndedAt IS NULL;";
+                var toClose = new List<(long OpenId, DateTime CloseTimestamp)>();
+                using (var r = openCmd.ExecuteReader())
+                {
+                    while (r.Read())
+                    {
+                        var openId = r.GetInt64(0);
+                        var openStart = ParseIso(r, 1) ?? closeAt;
+                        toClose.Add((openId, closeAt < openStart ? openStart : closeAt));
+                    }
+                }
+
+                foreach (var (openId, closeTs) in toClose)
+                {
+                    using var upd = conn.CreateCommand();
+                    upd.Transaction = tx;
+                    upd.CommandText = "UPDATE Expeditions SET EndedAt = $end WHERE Id = $id;";
+                    upd.Parameters.AddWithValue("$end", closeTs.ToString("O"));
+                    upd.Parameters.AddWithValue("$id", openId);
+                    upd.ExecuteNonQuery();
+                }
+            }
+
             using var cmd = conn.CreateCommand();
             cmd.Transaction = tx;
             cmd.CommandText = """
@@ -560,12 +605,46 @@ public sealed partial class CartographyDatabase
                 SELECT last_insert_rowid();
                 """;
             cmd.Parameters.AddWithValue("$n", name);
-            cmd.Parameters.AddWithValue("$s", startedAt.ToUniversalTime().ToString("O"));
-            cmd.Parameters.AddWithValue("$e", endedAt.HasValue ? endedAt.Value.ToUniversalTime().ToString("O") : DBNull.Value);
+            cmd.Parameters.AddWithValue("$s", startUtc.ToString("O"));
+            cmd.Parameters.AddWithValue("$e", endUtc.HasValue ? endUtc.Value.ToString("O") : DBNull.Value);
             cmd.Parameters.AddWithValue("$notes", notes ?? string.Empty);
             id = (long)cmd.ExecuteScalar()!;
         }, ct);
         return id;
+    }
+
+    public async Task<bool> UpdateExpeditionAsync(
+        long id,
+        string name,
+        DateTime startedAt,
+        DateTime? endedAt,
+        string notes,
+        CancellationToken ct = default)
+    {
+        if (id <= 0 || string.IsNullOrWhiteSpace(name)) return false;
+        var startUtc = startedAt.ToUniversalTime();
+        DateTime? endUtc = endedAt.HasValue
+            ? (endedAt.Value.ToUniversalTime() < startUtc ? startUtc : endedAt.Value.ToUniversalTime())
+            : null;
+
+        var updated = false;
+        await ExecuteWriteTransactionAsync((conn, tx) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                UPDATE Expeditions
+                SET Name = $n, StartedAt = $s, EndedAt = $e, Notes = $notes
+                WHERE Id = $id;
+                """;
+            cmd.Parameters.AddWithValue("$id", id);
+            cmd.Parameters.AddWithValue("$n", name.Trim());
+            cmd.Parameters.AddWithValue("$s", startUtc.ToString("O"));
+            cmd.Parameters.AddWithValue("$e", endUtc.HasValue ? endUtc.Value.ToString("O") : DBNull.Value);
+            cmd.Parameters.AddWithValue("$notes", (notes ?? string.Empty).Trim());
+            updated = cmd.ExecuteNonQuery() > 0;
+        }, ct);
+        return updated;
     }
 
     public async Task DeleteExpeditionAsync(long id, CancellationToken ct = default)

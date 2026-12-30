@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   Camera,
   Check,
   Compass,
@@ -8,12 +9,15 @@ import {
   Download,
   Flag,
   FolderOpen,
+  Pencil,
   Play,
   Plus,
+  RotateCcw,
   Sparkles,
   Trash2,
   Trophy,
-  Wrench
+  Wrench,
+  X
 } from 'lucide-react';
 import { api } from '../api';
 import { imageUrlToThumbnailWebpAsync } from '../utils/nasaPlateRenderer';
@@ -54,8 +58,16 @@ export const ExplorationAtlasView: React.FC<ExplorationAtlasViewProps> = ({
   const [shrinkingProgress, setShrinkingProgress] = useState<string | null>(null);
   const [expName, setExpName] = useState('');
   const [expStart, setExpStart] = useState(new Date().toISOString().slice(0, 10));
+  const [expEnd, setExpEnd] = useState('');
   const [expNotes, setExpNotes] = useState('');
+  const [closeActiveOnCreate, setCloseActiveOnCreate] = useState(true);
   const [creatingExp, setCreatingExp] = useState(false);
+  const [editingExpId, setEditingExpId] = useState<number | null>(null);
+  const [editExpName, setEditExpName] = useState('');
+  const [editExpStart, setEditExpStart] = useState('');
+  const [editExpEnd, setEditExpEnd] = useState('');
+  const [editExpNotes, setEditExpNotes] = useState('');
+  const [savingExpId, setSavingExpId] = useState<number | null>(null);
   const [wpName, setWpName] = useState('');
   const [wpNotes, setWpNotes] = useState('');
   const [addingWp, setAddingWp] = useState(false);
@@ -64,6 +76,31 @@ export const ExplorationAtlasView: React.FC<ExplorationAtlasViewProps> = ({
 
   const waypoints = atlas.missionWaypoints ?? [];
   const snapshots = atlas.snapshots ?? [];
+  const loggedExpeditions = atlas.expeditions.filter(e => !e.isCareerSummary && e.id > 0);
+  const careerArchiveExp = atlas.expeditions.find(e => e.isCareerSummary || e.id === 0) ?? null;
+  const activeLoggedExpeditions = loggedExpeditions.filter(e => !e.endedAt);
+  const completedLoggedExpeditions = loggedExpeditions.filter(e => Boolean(e.endedAt));
+  const earliestLoggedExp = loggedExpeditions.length > 0
+    ? loggedExpeditions.reduce((earliest, cur) =>
+        new Date(cur.startedAt).getTime() < new Date(earliest.startedAt).getTime() ? cur : earliest
+      )
+    : null;
+  const hasUnloggedPriorHistory = Boolean(
+    careerArchiveExp &&
+    earliestLoggedExp &&
+    new Date(careerArchiveExp.startedAt).getTime() < new Date(earliestLoggedExp.startedAt).getTime() - 3_600_000
+  );
+
+  const toUtcStartIso = (dateStr: string) => `${dateStr}T00:00:00.000Z`;
+  const toUtcEndIso = (dateStr: string) => `${dateStr}T23:59:59.999Z`;
+  const isoToDateInput = (iso: string | null) => (iso ? new Date(iso).toISOString().slice(0, 10) : '');
+  const formatExpDuration = (startedAt: string, endedAt: string | null) => {
+    const startMs = new Date(startedAt).getTime();
+    const endMs = endedAt ? new Date(endedAt).getTime() : Date.now();
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return '—';
+    const days = Math.max(1, Math.ceil((Math.max(endMs, startMs) - startMs) / 86_400_000));
+    return days === 1 ? '1 DAY' : `${days.toLocaleString()} DAYS`;
+  };
   const legacyPngSnapshots = snapshots.filter(
     sn => sn.fileExists && sn.filePath.toLowerCase().endsWith('.png')
   );
@@ -131,11 +168,20 @@ export const ExplorationAtlasView: React.FC<ExplorationAtlasViewProps> = ({
   };
 
   const handleCreateExpedition = async () => {
-    if (!expName.trim()) return;
+    if (!expName.trim() || !expStart) return;
     setCreatingExp(true);
     try {
-      await api.createExpedition(expName.trim(), new Date(expStart).toISOString(), null, expNotes.trim());
+      const startIso = toUtcStartIso(expStart);
+      const endIso = expEnd ? toUtcEndIso(expEnd) : null;
+      await api.createExpedition(
+        expName.trim(),
+        startIso,
+        endIso,
+        expNotes.trim(),
+        !endIso && closeActiveOnCreate
+      );
       setExpName('');
+      setExpEnd('');
       setExpNotes('');
       await onRefreshAtlas();
     } finally {
@@ -143,8 +189,64 @@ export const ExplorationAtlasView: React.FC<ExplorationAtlasViewProps> = ({
     }
   };
 
+  const handleBeginEditExpedition = (exp: ExpeditionRecord) => {
+    setEditingExpId(exp.id);
+    setEditExpName(exp.name);
+    setEditExpStart(isoToDateInput(exp.startedAt));
+    setEditExpEnd(isoToDateInput(exp.endedAt));
+    setEditExpNotes(exp.notes ?? '');
+  };
+
+  const handleSaveEditExpedition = async (id: number) => {
+    if (!editExpName.trim() || !editExpStart) return;
+    setSavingExpId(id);
+    try {
+      await api.updateExpedition(
+        id,
+        editExpName.trim(),
+        toUtcStartIso(editExpStart),
+        editExpEnd ? toUtcEndIso(editExpEnd) : null,
+        editExpNotes.trim()
+      );
+      setEditingExpId(null);
+      await onRefreshAtlas();
+    } finally {
+      setSavingExpId(null);
+    }
+  };
+
+  const handleCompleteOrReopenExpedition = async (exp: ExpeditionRecord, complete: boolean) => {
+    if (exp.id <= 0) return;
+    setSavingExpId(exp.id);
+    try {
+      await api.updateExpedition(
+        exp.id,
+        exp.name,
+        exp.startedAt,
+        complete ? new Date().toISOString() : null,
+        exp.notes ?? ''
+      );
+      await onRefreshAtlas();
+    } finally {
+      setSavingExpId(null);
+    }
+  };
+
+  const handlePrefillPriorSurvey = () => {
+    if (!careerArchiveExp || !earliestLoggedExp) return;
+    const firstDate = isoToDateInput(careerArchiveExp.startedAt);
+    const earliestMs = new Date(earliestLoggedExp.startedAt).getTime();
+    const dayBeforeDate = isoToDateInput(new Date(earliestMs - 86_400_000).toISOString());
+    const safeEndDate = dayBeforeDate >= firstDate ? dayBeforeDate : firstDate;
+    setExpName('Cepheid Horizon — Initial Survey');
+    setExpStart(firstDate);
+    setExpEnd(safeEndDate);
+    setExpNotes(`Deep-space survey logged prior to ${earliestLoggedExp.name}.`);
+  };
+
   const handleDeleteExpedition = async (id: number) => {
     if (id <= 0) return;
+    if (editingExpId === id) setEditingExpId(null);
     await api.deleteExpedition(id);
     await onRefreshAtlas();
   };
@@ -192,7 +294,7 @@ export const ExplorationAtlasView: React.FC<ExplorationAtlasViewProps> = ({
           {[
             { id: 'records', label: `GALACTIC RECORDS (${atlas.records.length})`, icon: Trophy },
             { id: 'survival', label: 'SURVIVAL & SYNTHESIS', icon: Wrench },
-            { id: 'expeditions', label: `EXPEDITIONS & MISSIONS (${atlas.expeditions.length}${pendingWpCount > 0 ? ` · ${pendingWpCount} NEW` : ''})`, icon: Flag },
+            { id: 'expeditions', label: `EXPEDITIONS & MISSIONS (${loggedExpeditions.length > 0 ? loggedExpeditions.length : atlas.expeditions.length}${pendingWpCount > 0 ? ` · ${pendingWpCount} NEW` : ''})`, icon: Flag },
             { id: 'photos', label: `PHOTO & TELEMETRY PLATES (${snapshots.length + atlas.screenshots.length})`, icon: Camera }
           ].map(t => {
             const Icon = t.icon;
@@ -441,30 +543,84 @@ export const ExplorationAtlasView: React.FC<ExplorationAtlasViewProps> = ({
               )}
             </div>
 
+            {/* CAREER EXPEDITION COUNTER SUMMARY */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
+              <div className="hud-panel rounded p-3">
+                <div className="text-[10px] text-zinc-400 tracking-widest">EXPEDITIONS LOGGED</div>
+                <div className="text-xl font-bold text-white mt-0.5">{loggedExpeditions.length}</div>
+                <div className="text-[10px] text-zinc-400 mt-0.5">
+                  {activeLoggedExpeditions.length} ACTIVE · {completedLoggedExpeditions.length} COMPLETED
+                </div>
+              </div>
+              <div className="hud-panel rounded p-3">
+                <div className="text-[10px] text-zinc-400 tracking-widest">CAREER JUMPS</div>
+                <div className="text-xl font-bold text-white mt-0.5">
+                  {(careerArchiveExp?.jumpCount ?? 0).toLocaleString()}
+                </div>
+                <div className="text-[10px] text-zinc-400 mt-0.5">
+                  {(careerArchiveExp?.systemsCount ?? 0).toLocaleString()} UNIQUE SYSTEMS
+                </div>
+              </div>
+              <div className="hud-panel rounded p-3">
+                <div className="text-[10px] text-zinc-400 tracking-widest">CAREER DISTANCE</div>
+                <div className="text-xl font-bold mt-0.5" style={{ color: 'var(--t-accent)' }}>
+                  {Math.round(careerArchiveExp?.totalDistanceLy ?? 0).toLocaleString()} Ly
+                </div>
+                <div className="text-[10px] text-zinc-400 mt-0.5">TOTAL HYPERSPACE LOG</div>
+              </div>
+              <div className="hud-panel rounded p-3">
+                <div className="text-[10px] text-zinc-400 tracking-widest">CAREER CARTOGRAPHY</div>
+                <div className="text-xl font-bold text-emerald-300 mt-0.5">
+                  {formatCredits(careerArchiveExp?.estimatedValue ?? 0)}
+                </div>
+                <div className="text-[10px] text-sky-300 mt-0.5">
+                  {(careerArchiveExp?.terraformablesFound ?? 0).toLocaleString()} TERRAFORMABLES
+                </div>
+              </div>
+            </div>
+
             <div className="hud-panel rounded p-4 space-y-3">
-              <div className="font-bold text-white tracking-widest">LOG NEW EXPEDITION</div>
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-white tracking-widest">LOG NEW EXPEDITION</div>
+                <span className="text-[11px] text-zinc-400">
+                  Leave End Date blank for an active mission, or set both dates to log a past expedition.
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-6 gap-2">
                 <input
                   value={expName}
                   onChange={e => setExpName(e.target.value)}
-                  placeholder="Expedition name (e.g. Preae Ain Survey)"
+                  placeholder="Expedition name (e.g. Colonia Ridge Survey)"
                   className="md:col-span-2 px-3 py-1.5 rounded border bg-black text-white outline-none"
                   style={{ borderColor: 'var(--t-border-white)' }}
                 />
-                <input
-                  type="date"
-                  value={expStart}
-                  onChange={e => setExpStart(e.target.value)}
-                  className="px-3 py-1.5 rounded border bg-black text-white outline-none"
-                  style={{ borderColor: 'var(--t-border-subtle)' }}
-                />
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-[9px] text-zinc-500 tracking-wider">START DATE</span>
+                  <input
+                    type="date"
+                    value={expStart}
+                    onChange={e => setExpStart(e.target.value)}
+                    className="px-2.5 py-1 rounded border bg-black text-white outline-none"
+                    style={{ borderColor: 'var(--t-border-subtle)' }}
+                  />
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-[9px] text-zinc-500 tracking-wider">END DATE (OPTIONAL)</span>
+                  <input
+                    type="date"
+                    value={expEnd}
+                    onChange={e => setExpEnd(e.target.value)}
+                    className="px-2.5 py-1 rounded border bg-black text-white outline-none"
+                    style={{ borderColor: 'var(--t-border-subtle)' }}
+                  />
+                </div>
                 <button
                   onClick={handleCreateExpedition}
-                  disabled={creatingExp || !expName.trim()}
-                  className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded font-bold text-white cursor-pointer disabled:opacity-40"
+                  disabled={creatingExp || !expName.trim() || !expStart}
+                  className="md:col-span-2 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded font-bold text-white cursor-pointer disabled:opacity-40 self-end h-[32px]"
                   style={{ background: 'var(--t-accent)' }}
                 >
-                  <Plus className="w-3.5 h-3.5" /> CREATE EXPEDITION
+                  <Plus className="w-3.5 h-3.5" /> {expEnd ? 'LOG PAST EXPEDITION' : 'START EXPEDITION'}
                 </button>
               </div>
               <input
@@ -474,47 +630,222 @@ export const ExplorationAtlasView: React.FC<ExplorationAtlasViewProps> = ({
                 className="w-full px-3 py-1.5 rounded border bg-black text-white outline-none"
                 style={{ borderColor: 'var(--t-border-subtle)' }}
               />
+              {!expEnd && activeLoggedExpeditions.length > 0 && (
+                <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={closeActiveOnCreate}
+                    onChange={e => setCloseActiveOnCreate(e.target.checked)}
+                    className="accent-emerald-400"
+                  />
+                  Automatically mark current active expedition ({activeLoggedExpeditions.map(e => `"${e.name}"`).join(', ')}) as COMPLETED when starting this one
+                </label>
+              )}
             </div>
 
+            {/* LOGGED EXPEDITIONS LIST */}
             <div className="space-y-3">
-              {atlas.expeditions.map(exp => (
-                <div key={exp.id} className="hud-panel rounded p-4 flex flex-wrap items-center justify-between gap-4">
+              {loggedExpeditions.map(exp => {
+                const isActive = !exp.endedAt;
+                const isEditing = editingExpId === exp.id;
+                const isBusy = savingExpId === exp.id;
+                const expNum = String(exp.expeditionNumber ?? 1).padStart(2, '0');
+
+                return (
+                  <div
+                    key={exp.id}
+                    className="hud-panel rounded p-4 space-y-3"
+                    style={{ borderColor: isActive ? 'rgba(52,211,153,0.45)' : undefined }}
+                  >
+                    {isEditing ? (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-white tracking-widest">EDIT EXP-{expNum}</span>
+                          <button
+                            onClick={() => setEditingExpId(null)}
+                            className="p-1 rounded border text-zinc-400 hover:text-white cursor-pointer"
+                            style={{ borderColor: 'var(--t-border-subtle)' }}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+                          <input
+                            value={editExpName}
+                            onChange={e => setEditExpName(e.target.value)}
+                            className="md:col-span-2 px-3 py-1.5 rounded border bg-black text-white outline-none"
+                            style={{ borderColor: 'var(--t-border-white)' }}
+                          />
+                          <input
+                            type="date"
+                            value={editExpStart}
+                            onChange={e => setEditExpStart(e.target.value)}
+                            className="px-2.5 py-1.5 rounded border bg-black text-white outline-none"
+                            style={{ borderColor: 'var(--t-border-subtle)' }}
+                          />
+                          <input
+                            type="date"
+                            value={editExpEnd}
+                            onChange={e => setEditExpEnd(e.target.value)}
+                            placeholder="Active"
+                            className="px-2.5 py-1.5 rounded border bg-black text-white outline-none"
+                            style={{ borderColor: 'var(--t-border-subtle)' }}
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            value={editExpNotes}
+                            onChange={e => setEditExpNotes(e.target.value)}
+                            placeholder="Expedition notes..."
+                            className="flex-1 min-w-[200px] px-3 py-1.5 rounded border bg-black text-white outline-none"
+                            style={{ borderColor: 'var(--t-border-subtle)' }}
+                          />
+                          <button
+                            onClick={() => void handleSaveEditExpedition(exp.id)}
+                            disabled={isBusy || !editExpName.trim() || !editExpStart}
+                            className="px-3 py-1.5 rounded font-bold text-white cursor-pointer disabled:opacity-40 flex items-center gap-1"
+                            style={{ background: 'var(--t-accent)' }}
+                          >
+                            <Check className="w-3.5 h-3.5" /> SAVE
+                          </button>
+                          <button
+                            onClick={() => setEditingExpId(null)}
+                            className="px-3 py-1.5 rounded border text-zinc-300 hover:bg-white/10 cursor-pointer"
+                            style={{ borderColor: 'var(--t-border-subtle)' }}
+                          >
+                            CANCEL
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-4">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className="px-2 py-0.5 rounded font-bold text-[10px] tracking-wider"
+                              style={{ background: 'var(--t-accent-soft)', color: 'var(--t-accent)' }}
+                            >
+                              EXP-{expNum}
+                            </span>
+                            <span className="text-base font-bold text-white">{exp.name}</span>
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                isActive
+                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                                  : 'bg-white/10 text-zinc-300'
+                              }`}
+                            >
+                              {isActive ? 'ACTIVE' : 'COMPLETED'}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-white/[0.06] text-zinc-300 text-[11px]">
+                              {new Date(exp.startedAt).toLocaleDateString()} → {exp.endedAt ? new Date(exp.endedAt).toLocaleDateString() : 'PRESENT'} · {formatExpDuration(exp.startedAt, exp.endedAt)}
+                            </span>
+                          </div>
+                          {exp.notes && <div className="text-zinc-400 mt-1">{exp.notes}</div>}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <div><span className="text-zinc-400">JUMPS </span><strong className="text-white">{exp.jumpCount.toLocaleString()}</strong></div>
+                          <div><span className="text-zinc-400">SYSTEMS </span><strong className="text-white">{exp.systemsCount.toLocaleString()}</strong></div>
+                          <div><span className="text-zinc-400">DISTANCE </span><strong style={{ color: 'var(--t-accent)' }}>{Math.round(exp.totalDistanceLy).toLocaleString()} Ly</strong></div>
+                          <div><span className="text-zinc-400">TERRA </span><strong className="text-sky-300">{exp.terraformablesFound.toLocaleString()}</strong></div>
+                          <div><span className="text-zinc-400">VALUE </span><strong className="text-emerald-300">{formatCredits(exp.estimatedValue)}</strong></div>
+                          {exp.jumpCount >= 2 && (
+                            <button
+                              onClick={() => onReplayExpedition(exp)}
+                              className="flex items-center gap-1 px-2.5 py-1 rounded font-bold cursor-pointer bg-emerald-500/20 text-emerald-300 border border-emerald-400/50 hover:bg-emerald-500/30 transition"
+                              title={`Play 3D Galaxy Flight Recorder timelapse for "${exp.name}"`}
+                            >
+                              <Play className="w-3 h-3" /> REPLAY
+                            </button>
+                          )}
+                          {isActive ? (
+                            <button
+                              onClick={() => void handleCompleteOrReopenExpedition(exp, true)}
+                              disabled={isBusy}
+                              className="flex items-center gap-1 px-2.5 py-1 rounded font-bold cursor-pointer bg-sky-500/15 text-sky-300 border border-sky-400/45 hover:bg-sky-500/25 transition disabled:opacity-40"
+                              title="Mark this expedition as completed now"
+                            >
+                              <Check className="w-3 h-3" /> COMPLETE
+                            </button>
+                          ) : (
+                            <button
+                              onClick={() => void handleCompleteOrReopenExpedition(exp, false)}
+                              disabled={isBusy}
+                              className="flex items-center gap-1 px-2 py-1 rounded border text-zinc-300 hover:text-white hover:bg-white/10 cursor-pointer disabled:opacity-40"
+                              style={{ borderColor: 'var(--t-border-subtle)' }}
+                              title="Reopen this expedition as active"
+                            >
+                              <RotateCcw className="w-3 h-3" /> REOPEN
+                            </button>
+                          )}
+                          <button
+                            onClick={() => handleBeginEditExpedition(exp)}
+                            className="p-1.5 rounded border text-zinc-400 hover:text-white cursor-pointer"
+                            style={{ borderColor: 'var(--t-border-subtle)' }}
+                            title="Edit expedition name, dates, or notes"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => void handleDeleteExpedition(exp.id)}
+                            className="p-1.5 rounded border text-zinc-400 hover:text-red-400 cursor-pointer"
+                            style={{ borderColor: 'var(--t-border-subtle)' }}
+                            title="Delete expedition entry (jump logs are never deleted)"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* ALWAYS-AVAILABLE LIFETIME FULL CAREER ARCHIVE CARD */}
+              {careerArchiveExp && (
+                <div
+                  className="hud-panel rounded p-4 flex flex-wrap items-center justify-between gap-4 bg-white/[0.02]"
+                  style={{ borderColor: 'var(--t-border-subtle)' }}
+                >
                   <div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-base font-bold text-white">{exp.name}</span>
-                      <span className="px-2 py-0.5 rounded bg-white/10 text-zinc-300">
-                        {new Date(exp.startedAt).toLocaleDateString()} → {exp.endedAt ? new Date(exp.endedAt).toLocaleDateString() : 'ACTIVE'}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="px-2 py-0.5 rounded bg-white/10 text-zinc-200 font-bold text-[10px] tracking-wider flex items-center gap-1">
+                        <Archive className="w-3 h-3" /> FULL CAREER
+                      </span>
+                      <span className="text-base font-bold text-white">{careerArchiveExp.name}</span>
+                      <span className="px-2 py-0.5 rounded bg-white/[0.06] text-zinc-400 text-[11px]">
+                        {new Date(careerArchiveExp.startedAt).toLocaleDateString()} → PRESENT · {formatExpDuration(careerArchiveExp.startedAt, null)}
                       </span>
                     </div>
-                    {exp.notes && <div className="text-zinc-400 mt-1">{exp.notes}</div>}
+                    <div className="text-zinc-400 mt-1">{careerArchiveExp.notes}</div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-4">
-                    <div><span className="text-zinc-400">JUMPS </span><strong className="text-white">{exp.jumpCount}</strong></div>
-                    <div><span className="text-zinc-400">SYSTEMS </span><strong className="text-white">{exp.systemsCount}</strong></div>
-                    <div><span className="text-zinc-400">DISTANCE </span><strong style={{ color: 'var(--t-accent)' }}>{Math.round(exp.totalDistanceLy).toLocaleString()} Ly</strong></div>
-                    <div><span className="text-zinc-400">TERRA </span><strong className="text-sky-300">{exp.terraformablesFound}</strong></div>
-                    <div><span className="text-zinc-400">VALUE </span><strong className="text-emerald-300">{formatCredits(exp.estimatedValue)}</strong></div>
-                    {exp.jumpCount >= 2 && (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div><span className="text-zinc-400">JUMPS </span><strong className="text-white">{careerArchiveExp.jumpCount.toLocaleString()}</strong></div>
+                    <div><span className="text-zinc-400">SYSTEMS </span><strong className="text-white">{careerArchiveExp.systemsCount.toLocaleString()}</strong></div>
+                    <div><span className="text-zinc-400">DISTANCE </span><strong style={{ color: 'var(--t-accent)' }}>{Math.round(careerArchiveExp.totalDistanceLy).toLocaleString()} Ly</strong></div>
+                    <div><span className="text-zinc-400">TERRA </span><strong className="text-sky-300">{careerArchiveExp.terraformablesFound.toLocaleString()}</strong></div>
+                    <div><span className="text-zinc-400">VALUE </span><strong className="text-emerald-300">{formatCredits(careerArchiveExp.estimatedValue)}</strong></div>
+                    {hasUnloggedPriorHistory && (
                       <button
-                        onClick={() => onReplayExpedition(exp)}
-                        className="flex items-center gap-1 px-2.5 py-1 rounded font-bold cursor-pointer bg-emerald-500/20 text-emerald-300 border border-emerald-400/50 hover:bg-emerald-500/30 transition"
-                        title={`Play 3D Galaxy Flight Recorder timelapse for "${exp.name}"`}
+                        onClick={handlePrefillPriorSurvey}
+                        className="flex items-center gap-1 px-2.5 py-1 rounded font-bold cursor-pointer bg-amber-500/15 text-amber-200 border border-amber-400/50 hover:bg-amber-500/25 transition"
+                        title="Pre-fill the form above with your earlier jump history before your first logged expedition"
                       >
-                        <Play className="w-3 h-3" /> REPLAY
+                        <Plus className="w-3 h-3" /> LOG PRIOR SURVEY
                       </button>
                     )}
-                    {exp.id > 0 && (
+                    {careerArchiveExp.jumpCount >= 2 && (
                       <button
-                        onClick={() => void handleDeleteExpedition(exp.id)}
-                        className="p-1.5 rounded border text-zinc-400 hover:text-red-400 cursor-pointer"
-                        style={{ borderColor: 'var(--t-border-subtle)' }}
+                        onClick={() => onReplayExpedition(careerArchiveExp)}
+                        className="flex items-center gap-1 px-2.5 py-1 rounded font-bold cursor-pointer bg-emerald-500/20 text-emerald-300 border border-emerald-400/50 hover:bg-emerald-500/30 transition"
+                        title="Play 3D Galaxy Flight Recorder timelapse across your entire career archive"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Play className="w-3 h-3" /> REPLAY ALL
                       </button>
                     )}
                   </div>
                 </div>
-              ))}
+              )}
             </div>
           </div>
         )}

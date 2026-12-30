@@ -57,9 +57,26 @@ export const api = {
       method: 'POST'
     }),
   getAtlas: () => jsonFetch<ExplorationAtlasPayload>('/api/atlas'),
-  createExpedition: (name: string, startedAt: string, endedAt: string | null, notes: string) =>
+  createExpedition: (
+    name: string,
+    startedAt: string,
+    endedAt: string | null,
+    notes: string,
+    closeActiveExpeditions = true
+  ) =>
     jsonFetch<{ id: number; expeditions: ExpeditionRecord[] }>('/api/expeditions', {
       method: 'POST',
+      body: JSON.stringify({ name, startedAt, endedAt, notes, closeActiveExpeditions })
+    }),
+  updateExpedition: (
+    id: number,
+    name: string,
+    startedAt: string,
+    endedAt: string | null,
+    notes: string
+  ) =>
+    jsonFetch<{ updated: boolean; expeditions: ExpeditionRecord[] }>(`/api/expeditions/${id}`, {
+      method: 'PUT',
       body: JSON.stringify({ name, startedAt, endedAt, notes })
     }),
   deleteExpedition: (id: number) =>

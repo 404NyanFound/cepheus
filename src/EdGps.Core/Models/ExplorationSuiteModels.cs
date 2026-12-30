@@ -61,6 +61,8 @@ public sealed class ScreenshotRecord
 public sealed class ExpeditionRecord
 {
     public long Id { get; set; }
+    public int ExpeditionNumber { get; set; }
+    public bool IsCareerSummary { get; set; }
     public string Name { get; set; } = string.Empty;
     public DateTime StartedAt { get; set; }
     public DateTime? EndedAt { get; set; }

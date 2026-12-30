@@ -872,4 +872,86 @@ public sealed class CartographyEngineTests : IDisposable
         Assert.Equal(88002, mostStars.SystemAddress);
         Assert.Contains("2 stars", mostStars.ValueDisplay);
     }
+
+    [Fact]
+    public async Task Expeditions_PreservesCareerSummary_AutoClosesActive_AndSupportsChronologicalNumberingAndUpdates()
+    {
+        using var db = new CartographyDatabase(_tempDbPath);
+        var proc = new JournalEventProcessor();
+        var settings = new AppSettings();
+
+        await db.ExecuteWriteTransactionAsync((conn, tx) =>
+        {
+            proc.ProcessLine(conn, tx, """{"timestamp":"2026-10-01T12:00:00Z","event":"FSDJump","StarSystem":"Exp Sys 1","SystemAddress":91001,"StarPos":[10,0,0],"JumpDist":42.5}""", false, settings);
+            proc.ProcessLine(conn, tx, """{"timestamp":"2026-10-10T12:00:00Z","event":"FSDJump","StarSystem":"Exp Sys 2","SystemAddress":91002,"StarPos":[60,0,0],"JumpDist":50.0}""", false, settings);
+            proc.ProcessLine(conn, tx, """{"timestamp":"2026-12-30T12:00:00Z","event":"FSDJump","StarSystem":"Exp Sys 3","SystemAddress":91003,"StarPos":[120,0,0],"JumpDist":60.0}""", false, settings);
+        });
+
+        // 0 manual expeditions -> automatic career archive is still present
+        var initial = db.GetExpeditions();
+        var initialCareer = Assert.Single(initial);
+        Assert.True(initialCareer.IsCareerSummary);
+        Assert.Equal(3, initialCareer.JumpCount);
+
+        // Start a brand-new active expedition today -> career archive MUST remain visible
+        var activeId = await db.CreateExpeditionAsync(
+            "Colonia Ridge Expedition",
+            new DateTime(2026, 12, 30, 0, 0, 0, DateTimeKind.Utc),
+            null,
+            "Second major push");
+
+        var afterFirst = db.GetExpeditions();
+        Assert.Equal(2, afterFirst.Count);
+        Assert.Contains(afterFirst, e => e.IsCareerSummary && e.JumpCount == 3);
+        var activeExp = Assert.Single(afterFirst, e => e.Id == activeId);
+        Assert.Equal(1, activeExp.ExpeditionNumber);
+        Assert.Equal(1, activeExp.JumpCount);
+        Assert.Null(activeExp.EndedAt);
+
+        // Retroactively log an earlier completed expedition -> must NOT close the active one and must become EXP-01
+        var pastId = await db.CreateExpeditionAsync(
+            "Initial Deep-Space Survey",
+            new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc),
+            new DateTime(2026, 12, 29, 23, 59, 59, DateTimeKind.Utc),
+            "First trip",
+            closeActiveExpeditions: true);
+
+        var afterPast = db.GetExpeditions();
+        Assert.Equal(3, afterPast.Count);
+        var exp1 = Assert.Single(afterPast, e => e.Id == pastId);
+        var exp2 = Assert.Single(afterPast, e => e.Id == activeId);
+        Assert.Equal(1, exp1.ExpeditionNumber);
+        Assert.Equal(2, exp1.JumpCount);
+        Assert.Equal(92.5, exp1.TotalDistanceLy, 1);
+        Assert.Equal(2, exp2.ExpeditionNumber);
+        Assert.Null(exp2.EndedAt);
+
+        // Start a third active expedition -> must auto-close EXP-02
+        var thirdId = await db.CreateExpeditionAsync(
+            "Beagle Point Push",
+            new DateTime(2026, 12, 31, 0, 0, 0, DateTimeKind.Utc),
+            null,
+            "Long haul",
+            closeActiveExpeditions: true);
+
+        var afterThird = db.GetExpeditions();
+        var closedExp2 = Assert.Single(afterThird, e => e.Id == activeId);
+        var newExp3 = Assert.Single(afterThird, e => e.Id == thirdId);
+        Assert.NotNull(closedExp2.EndedAt);
+        Assert.Equal(3, newExp3.ExpeditionNumber);
+        Assert.Null(newExp3.EndedAt);
+
+        // Update & reopen EXP-02 cleanly
+        var updated = await db.UpdateExpeditionAsync(
+            activeId,
+            "Colonia Ridge Expedition (Revised)",
+            new DateTime(2026, 12, 30, 0, 0, 0, DateTimeKind.Utc),
+            null,
+            "Updated objective");
+        Assert.True(updated);
+        var refreshed = Assert.Single(db.GetExpeditions(), e => e.Id == activeId);
+        Assert.Equal("Colonia Ridge Expedition (Revised)", refreshed.Name);
+        Assert.Equal("Updated objective", refreshed.Notes);
+        Assert.Null(refreshed.EndedAt);
+    }
 }

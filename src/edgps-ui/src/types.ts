@@ -651,6 +651,8 @@ export interface ScreenshotRecord {
 
 export interface ExpeditionRecord {
   id: number;
+  expeditionNumber?: number;
+  isCareerSummary?: boolean;
   name: string;
   startedAt: string;
   endedAt: string | null;

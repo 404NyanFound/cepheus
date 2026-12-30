@@ -18,7 +18,8 @@ namespace EdGps.Server;
 public sealed record NotesUpdateRequest(string Notes);
 public sealed record EdsmTestRequest(string CommanderName, string ApiKey);
 public sealed record ImportFolderRequest(string FolderPath);
-public sealed record CreateExpeditionRequest(string Name, DateTime StartedAt, DateTime? EndedAt, string Notes);
+public sealed record CreateExpeditionRequest(string Name, DateTime StartedAt, DateTime? EndedAt, string Notes, bool CloseActiveExpeditions = true);
+public sealed record UpdateExpeditionRequest(string Name, DateTime StartedAt, DateTime? EndedAt, string Notes);
 public sealed record AddMissionWaypointRequest(string SystemName, string? SuggestedBy, string? Notes, string? Status);
 public sealed record UpdateMissionWaypointStatusRequest(string Status);
 public sealed record SaveCartoSnapshotRequest(
@@ -765,8 +766,21 @@ public sealed class TerminalServerHost : IAsyncDisposable
         app.MapPost("/api/expeditions", async (CreateExpeditionRequest req) =>
         {
             if (string.IsNullOrWhiteSpace(req.Name)) return Results.BadRequest("Expedition name required.");
-            var id = await db.CreateExpeditionAsync(req.Name.Trim(), req.StartedAt, req.EndedAt, req.Notes ?? "");
+            var id = await db.CreateExpeditionAsync(
+                req.Name.Trim(),
+                req.StartedAt,
+                req.EndedAt,
+                req.Notes ?? "",
+                req.CloseActiveExpeditions);
             return Results.Ok(new { id, expeditions = db.GetExpeditions() });
+        });
+
+        app.MapPut("/api/expeditions/{id:long}", async (long id, UpdateExpeditionRequest req) =>
+        {
+            if (id <= 0 || string.IsNullOrWhiteSpace(req.Name)) return Results.BadRequest("Valid expedition id and name required.");
+            var updated = await db.UpdateExpeditionAsync(id, req.Name.Trim(), req.StartedAt, req.EndedAt, req.Notes ?? "");
+            if (!updated) return Results.NotFound();
+            return Results.Ok(new { updated = true, expeditions = db.GetExpeditions() });
         });
 
         app.MapDelete("/api/expeditions/{id:long}", async (long id) =>
