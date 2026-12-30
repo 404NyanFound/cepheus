@@ -2396,18 +2396,20 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
       }
     }
 
-    // If a notable planet has unscanned planetary rings, defer its auto-snapshot until the CMDR
-    // probes its ring(s) so the captured Option B Ring Resource Blueprint includes all mineral hotspots!
+    // If a high-value / terraformable DSS world has unscanned planetary rings, defer its auto-snapshot until
+    // the CMDR probes its ring(s) so the captured Option B Ring Resource Blueprint includes mineral hotspots!
+    // Non-DSS ringed worlds (e.g. ringed landables/giants) snap immediately since their rings are optional.
     if (!autoSnapshotTrigger.recordBadge && autoSnapshotTrigger.bodyId !== null) {
       const scanned = bodies.find(b => b.bodyId === autoSnapshotTrigger.bodyId);
-      if (scanned && scanned.category === 'Planet') {
+      const isDssWorld =
+        !!scanned &&
+        scanned.category === 'Planet' &&
+        (scanned.isHighValue ||
+          (!!scanned.terraformState && scanned.terraformState.toLowerCase() !== 'not terraformable'));
+      if (scanned && isDssWorld) {
         const trueRings = (scanned.rings ?? []).filter(r => !/\bbelt\b/i.test(r.name));
         const hasUnscannedRing = trueRings.length > 0 && trueRings.some(r => !r.isMapped);
-        const subL = (scanned.subType ?? '').toLowerCase();
-        const isMegaRingGiant =
-          (subL.includes('gas giant') || subL.includes('water giant')) &&
-          trueRings.some(r => r.outerRad >= 2_000_000_000);
-        if (hasUnscannedRing && !isMegaRingGiant) {
+        if (hasUnscannedRing) {
           const analysis = classifyNotableBody(scanned, bodies);
           if (analysis.isNotable) {
             lastAutoSnapSeqRef.current = autoSnapshotTrigger.seq;

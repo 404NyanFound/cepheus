@@ -412,22 +412,31 @@ export const SystemMapView: React.FC<SystemMapViewProps> = ({
     [detail.bodies]
   );
 
-  const unmappedDssBadgeCount = useMemo(() => {
-    const plan = planOptimalDssRoute(detail.bodies, null, loadout, {
-      maxNonScoHaulLs,
-      minCreditsPerMinute: minDssCreditsPerMinute
-    });
-    return plan.recommended.length;
-  }, [detail.bodies, loadout, maxNonScoHaulLs, minDssCreditsPerMinute]);
+  const dssRoutePlanForBadge = useMemo(
+    () =>
+      planOptimalDssRoute(detail.bodies, null, loadout, {
+        maxNonScoHaulLs,
+        minCreditsPerMinute: minDssCreditsPerMinute
+      }),
+    [detail.bodies, loadout, maxNonScoHaulLs, minDssCreditsPerMinute]
+  );
+
+  const unmappedDssBadgeCount = dssRoutePlanForBadge.recommended.length;
 
   const pendingRingSurveyCount = useMemo(() => {
+    const recIds = new Set(dssRoutePlanForBadge.recommended.map((s) => s.body.bodyId));
     return detail.bodies.filter((b) => {
       if (b.category !== 'Planet') return false;
+      const isDssWorld =
+        recIds.has(b.bodyId) ||
+        (b.isMappedByCmdr &&
+          (b.isHighValue ||
+            (!!b.terraformState && b.terraformState.toLowerCase() !== 'not terraformable')));
+      if (!isDssWorld) return false;
       const tr = (b.rings ?? []).filter((r) => !/\bbelt\b/i.test(r.name));
-      if (tr.length === 0 || tr.every((r) => !!r.isMapped)) return false;
-      return classifyNotableBody(b, detail.bodies).isNotable;
+      return tr.length > 0 && !tr.every((r) => !!r.isMapped);
     }).length;
-  }, [detail.bodies]);
+  }, [detail.bodies, dssRoutePlanForBadge]);
 
   const genesisForecast = useMemo(
     () =>
@@ -475,10 +484,7 @@ export const SystemMapView: React.FC<SystemMapViewProps> = ({
     }
   }, [directorSidebarReq?.seq, directorSidebarReq?.tab]);
 
-  const surveyPriorityCount =
-    unmappedDssBadgeCount +
-    pendingRingSurveyCount +
-    genesisForecast.confidenceBoosters.filter((b) => b.bodyId !== null).length;
+  const surveyPriorityCount = unmappedDssBadgeCount + pendingRingSurveyCount;
 
   const futureProjection = useMemo(
     () => projectSystemToFutureEpoch(detail.bodies, genesisForecast, showGenesisForecast ? futureEpochMY : 0),

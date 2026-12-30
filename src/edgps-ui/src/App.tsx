@@ -405,15 +405,40 @@ export function App() {
     cancelGalaxyReturnCountdown();
     setGalaxyReturnSeconds(seconds);
     let left = seconds;
+    let queueWaitTicks = 0;
     galaxyReturnIntervalRef.current = window.setInterval(() => {
       if (surfaceEngagedRef.current) {
         cancelGalaxyReturnCountdown();
         return;
       }
-      // Pause countdown cleanly while queued post-scan Telemetry Plates are still capturing!
-      if (plateBusyRef.current || pendingAutoSnapQueueRef.current.length > 0) {
+      // Pause countdown ONLY while a Telemetry Plate is actively capturing (never freeze on guiFocus!)
+      if (plateBusyRef.current) {
+        queueWaitTicks = 0;
         return;
       }
+      if (pendingAutoSnapQueueRef.current.length > 0) {
+        // Actively kick the auto-snap queue if nothing is currently scheduled to drain it
+        if (!postHonkSnapTimerRef.current) {
+          const curAddr = selectedAddressRef.current;
+          if (curAddr !== null) {
+            pendingAutoSnapQueueRef.current = pendingAutoSnapQueueRef.current.filter(
+              x => x.systemAddress === curAddr
+            );
+          }
+          if (pendingAutoSnapQueueRef.current.length > 0) {
+            flushNextAutoSnapRef.current(curAddr ?? undefined, 0, {
+              assumeExitedFss: liveStatusRef.current?.guiFocus !== 9,
+              assumeExitedDss: liveStatusRef.current?.guiFocus !== 10
+            });
+          }
+        }
+        queueWaitTicks += 1;
+        // Safety valve: if the queue still hasn't triggered a plate after 4s, stop holding the countdown!
+        if (pendingAutoSnapQueueRef.current.length > 0 && queueWaitTicks < 4) {
+          return;
+        }
+      }
+      queueWaitTicks = 0;
       left -= 1;
       if (left <= 0) {
         cancelGalaxyReturnCountdown();
@@ -782,13 +807,13 @@ export function App() {
   const hasPendingRecommendedPlanetDssRef = useRef<
     (
       systemAddress: number,
-      opts?: { justMappedBodyId?: number | null; serverUnmappedHighValue?: number }
+      opts?: { justMappedBodyId?: number | null; serverUnmappedHighValue?: number; ignoreWaitSetting?: boolean }
     ) => boolean
   >(() => false);
 
   hasPendingRecommendedPlanetDssRef.current = (systemAddress, opts = {}) => {
     const curSettings = settingsRef.current;
-    if (curSettings?.autoDirector.autoSnapWaitForPlanetDss === false) return false;
+    if (!opts.ignoreWaitSetting && curSettings?.autoDirector.autoSnapWaitForPlanetDss === false) return false;
     if (typeof opts.serverUnmappedHighValue === 'number' && opts.serverUnmappedHighValue === 0) {
       return false;
     }
@@ -800,7 +825,7 @@ export function App() {
               b.bodyId === opts.justMappedBodyId ? { ...b, isMappedByCmdr: true } : b
             )
           : det.bodies;
-      // planOptimalDssRoute strictly checks recommended planets and ignores planetary rings
+      // planOptimalDssRoute strictly checks recommended (worthwhile!) planets and excludes too-far skipped worlds & rings
       const plan = planOptimalDssRoute(effectiveBodies, null, loadoutRef.current ?? null, {
         maxNonScoHaulLs: curSettings?.autoDirector.maxNonScoHaulLs ?? 50000,
         minCreditsPerMinute: curSettings?.autoDirector.minDssCreditsPerMinute ?? 400000
@@ -814,7 +839,13 @@ export function App() {
     (
       targetAddr?: number,
       delayMs?: number,
-      opts?: { forceBypassDssWait?: boolean; justMappedBodyId?: number | null; serverUnmappedHighValue?: number }
+      opts?: {
+        forceBypassDssWait?: boolean;
+        assumeExitedFss?: boolean;
+        assumeExitedDss?: boolean;
+        justMappedBodyId?: number | null;
+        serverUnmappedHighValue?: number;
+      }
     ) => void
   >(() => {});
 
@@ -828,8 +859,8 @@ export function App() {
       postHonkSnapTimerRef.current = null;
       if (plateBusyRef.current) return;
       const gf = liveStatusRef.current?.guiFocus;
-      if (gf === 9) return; // Never interrupt active FSS scanning!
-      if (gf === 10 && !opts.forceBypassDssWait) return; // Never interrupt active DSS probe mode!
+      if (gf === 9 && !opts.assumeExitedFss) return; // Never interrupt active FSS scanning!
+      if (gf === 10 && !opts.forceBypassDssWait && !opts.assumeExitedDss) return; // Never interrupt active DSS probe mode!
 
       const q = pendingAutoSnapQueueRef.current;
       const snapPolicy = resolveAutoSnapPolicy(settingsRef.current?.autoDirector);
@@ -863,7 +894,11 @@ export function App() {
         // out of Galaxy View so routine Neutron Stars / White Dwarfs (in UNIQUE or OFF mode)
         // never cause a pointless Galaxy -> Orrery -> Galaxy screen flicker!
         if (next.bodyId !== null && !next.recordBadge) {
-          if (!cachedDet || cachedDet.system.systemAddress !== next.systemAddress) {
+          const needsFreshFetch =
+            !cachedDet ||
+            cachedDet.system.systemAddress !== next.systemAddress ||
+            !cachedDet.bodies.some(x => x.bodyId === next.bodyId);
+          if (needsFreshFetch) {
             try {
               cachedDet = await api.getSystemDetail(next.systemAddress);
             } catch {
@@ -914,6 +949,22 @@ export function App() {
             seq: (prev?.seq ?? 0) + 1
           }));
           return;
+        }
+      }
+      // If every queued item was skipped (e.g. routine White Dwarf / Neutron under UNIQUE mode)
+      // and a ReturnToGalaxy command was waiting for the queue to drain, honor it immediately!
+      if (
+        q.length === 0 &&
+        returnToGalaxyWhenQueueEmptyRef.current &&
+        !plateBusyRef.current &&
+        modeRef.current === 'system'
+      ) {
+        returnToGalaxyWhenQueueEmptyRef.current = false;
+        const ls = liveStatusRef.current;
+        const busyNow = (ls?.guiFocus === 9 && !opts.assumeExitedFss) || (ls?.guiFocus === 10 && !opts.assumeExitedDss) || !!ls?.surfaceEngaged;
+        if (!busyNow) {
+          cancelGalaxyReturnCountdown();
+          setMode('galaxy');
         }
       }
     };
@@ -1033,11 +1084,19 @@ export function App() {
         maxNonScoHaulLs: curSettings?.autoDirector.maxNonScoHaulLs ?? 50000,
         minCreditsPerMinute: curSettings?.autoDirector.minDssCreditsPerMinute ?? 400000
       });
+      const recommendedIds = new Set(dssPlan.recommended.map(stop => stop.body.bodyId));
+      // Only require ring probes on worthwhile DSS-recommended worlds (or already-mapped high-value worlds)!
+      // Skipped far-away worlds, ordinary ringed giants/landables & Genesis ring boosters never force SURVEY!
       const pendingRings = effectiveBodies.filter(b => {
         if (b.category !== 'Planet') return false;
+        const isDssWorld =
+          recommendedIds.has(b.bodyId) ||
+          (b.isMappedByCmdr &&
+            (b.isHighValue ||
+              (!!b.terraformState && b.terraformState.toLowerCase() !== 'not terraformable')));
+        if (!isDssWorld) return false;
         const tr = (b.rings ?? []).filter(r => !/\bbelt\b/i.test(r.name));
-        if (tr.length === 0 || tr.every(r => !!r.isMapped)) return false;
-        return classifyNotableBody(b, effectiveBodies).isNotable;
+        return tr.length > 0 && !tr.every(r => !!r.isMapped);
       }).length;
       const genesis = computeGenesisForecast({
         systemName: det.system.displayName || det.system.name || 'UNKNOWN',
@@ -1048,13 +1107,10 @@ export function App() {
         allBodiesFound: det.system.allBodiesFound || trigger === 'fss_all_bodies_found',
         dataSource: 'local'
       });
-      const actionableBoosters = genesis.confidenceBoosters.some(b => b.bodyId !== null);
 
-      hasSurveyTargets =
-        hasSurveyTargets ||
-        dssPlan.recommended.length > 0 ||
-        pendingRings > 0 ||
-        actionableBoosters;
+      // Use the exact DSS route planner (respecting maxNonScoHaulLs & minCreditsPerMinute) so skipped
+      // far-away planets do NOT falsely trigger SURVEY or block return-to-Galaxy!
+      hasSurveyTargets = dssPlan.recommended.length > 0 || pendingRings > 0;
       hasGenesisCandidates = genesis.candidates.length > 0;
       hasAstroPhenomena = detectAstrophysicalInteractions(effectiveBodies).length > 0;
       if (!isStarOnly) {
@@ -1335,16 +1391,23 @@ export function App() {
             });
           }
         } else if (ev.type === 'FssModeExited') {
+          if (liveStatusRef.current?.guiFocus === 9) {
+            liveStatusRef.current = { ...liveStatusRef.current, guiFocus: 0 };
+          }
           if (ev.systemAddress && ev.systemAddress === selectedAddressRef.current) {
             scheduleDetailRefresh(ev.systemAddress, true);
           }
           scheduleSystemsRefresh();
-          runDirectorRulesRef.current('fss_exited', {
+          const fssExitEval = runDirectorRulesRef.current('fss_exited', {
             systemAddress: ev.systemAddress,
             payload: ev.payload
           });
           if (!urlForcesStreamMode && ev.systemAddress) {
             const addr = ev.systemAddress;
+            const unmappedHv = typeof ev.payload?.unmappedHighValue === 'number' ? ev.payload.unmappedHighValue : undefined;
+            if ((ev.payload?.bodyCount ?? 0) > 0 || (ev.payload?.scannedCount ?? 0) > 0) {
+              honkedSystemsRef.current.add(addr);
+            }
             scanCompleteSystemsRef.current.add(addr);
             setScanCompleteTick(t => t + 1);
             if (
@@ -1353,11 +1416,29 @@ export function App() {
               pendingAutoSnapQueueRef.current.some(x => x.systemAddress === addr)
             ) {
               flushNextAutoSnapRef.current(addr, 650, {
-                serverUnmappedHighValue: typeof ev.payload?.unmappedHighValue === 'number' ? ev.payload.unmappedHighValue : undefined
+                assumeExitedFss: true,
+                serverUnmappedHighValue: unmappedHv
               });
+            }
+            // If raw unmappedHighValue > 0 ONLY because every remaining high-value world is too far away
+            // (skipped by planOptimalDssRoute), the backend won't send ReturnToGalaxy — start the smooth 7s return here!
+            if (
+              fssExitEval.actions.length === 0 &&
+              curSettings?.autoDirector.autoSwitchOnFssMode !== false &&
+              (unmappedHv ?? 0) > 0 &&
+              modeRef.current === 'system' &&
+              !hasPendingRecommendedPlanetDssRef.current(addr, {
+                serverUnmappedHighValue: unmappedHv,
+                ignoreWaitSetting: true
+              })
+            ) {
+              startGalaxyReturnCountdown(7);
             }
           }
         } else if (ev.type === 'DssModeExited') {
+          if (liveStatusRef.current?.guiFocus === 10) {
+            liveStatusRef.current = { ...liveStatusRef.current, guiFocus: 0 };
+          }
           if (ev.systemAddress && ev.systemAddress === selectedAddressRef.current) {
             scheduleDetailRefresh(ev.systemAddress, true);
           }
@@ -1378,6 +1459,7 @@ export function App() {
               setScanCompleteTick(t => t + 1);
               if (pendingAutoSnapQueueRef.current.some(x => x.systemAddress === ev.systemAddress)) {
                 flushNextAutoSnapRef.current(ev.systemAddress, 650, {
+                  assumeExitedDss: true,
                   justMappedBodyId: ev.bodyId,
                   serverUnmappedHighValue: unmappedHv
                 });
@@ -1389,7 +1471,25 @@ export function App() {
             curSettings?.autoDirector.autoSwitchOnFssMode !== false
           ) {
             const p = ev.payload ?? {};
-            if ((p.unmappedHighValue ?? 0) === 0 && modeRef.current === 'system') {
+            const exitedBody =
+              ev.bodyId !== undefined && ev.bodyId !== null
+                ? selectedDetailRef.current?.bodies.find(b => b.bodyId === ev.bodyId)
+                : null;
+            const exitedIsDssWorld =
+              !!exitedBody &&
+              (exitedBody.isHighValue ||
+                (!!exitedBody.terraformState && exitedBody.terraformState.toLowerCase() !== 'not terraformable'));
+            const awaitingRingProbe =
+              exitedIsDssWorld &&
+              exitedBody!.rings.some(r => !/\bbelt\b/i.test(r.name) && !r.isMapped);
+            const noWorthwhileDssLeft = ev.systemAddress
+              ? !hasPendingRecommendedPlanetDssRef.current(ev.systemAddress, {
+                  justMappedBodyId: ev.bodyId,
+                  serverUnmappedHighValue: typeof p.unmappedHighValue === 'number' ? p.unmappedHighValue : undefined,
+                  ignoreWaitSetting: true
+                })
+              : (p.unmappedHighValue ?? 0) === 0;
+            if (noWorthwhileDssLeft && !awaitingRingProbe && modeRef.current === 'system') {
               startGalaxyReturnCountdown(7);
             }
           }
@@ -1530,14 +1630,29 @@ export function App() {
           }
           if ((ev.type === 'FSSAllBodiesFound' || ev.type === 'SAAScanComplete') && curSettings?.autoDirector.autoSwitchOnFssMode !== false) {
             const p = ev.payload ?? {};
+            const gfNow = liveStatusRef.current?.guiFocus;
             const mappedBody =
               ev.type === 'SAAScanComplete' && ev.bodyId !== undefined && ev.bodyId !== null
                 ? selectedDetailRef.current?.bodies.find(b => b.bodyId === ev.bodyId)
                 : null;
-            const awaitingRingProbe =
+            const mappedIsDssWorld =
               !!mappedBody &&
-              mappedBody.rings.some(r => !/\bbelt\b/i.test(r.name) && !r.isMapped);
-            if ((p.unmappedHighValue ?? 0) === 0 && !awaitingRingProbe && modeRef.current === 'system') {
+              (mappedBody.isHighValue ||
+                (!!mappedBody.terraformState && mappedBody.terraformState.toLowerCase() !== 'not terraformable'));
+            const awaitingRingProbe =
+              mappedIsDssWorld &&
+              mappedBody!.rings.some(r => !/\bbelt\b/i.test(r.name) && !r.isMapped);
+            // Only start the 7s Galaxy return countdown if the CMDR is NOT still inside FSS (9) or DSS (10)!
+            // When still inside FSS/DSS, FssModeExited / DssModeExited cleanly triggers the return once they exit.
+            const inScannerUi = gfNow === 9 || gfNow === 10;
+            const noWorthwhileDssLeft = ev.systemAddress
+              ? !hasPendingRecommendedPlanetDssRef.current(ev.systemAddress, {
+                  justMappedBodyId: ev.type === 'SAAScanComplete' ? ev.bodyId : undefined,
+                  serverUnmappedHighValue: typeof p.unmappedHighValue === 'number' ? p.unmappedHighValue : undefined,
+                  ignoreWaitSetting: true
+                })
+              : (p.unmappedHighValue ?? 0) === 0;
+            if (noWorthwhileDssLeft && !awaitingRingProbe && !inScannerUi && modeRef.current === 'system') {
               startGalaxyReturnCountdown(7);
             }
           }
@@ -1671,8 +1786,12 @@ export function App() {
             curAddr !== null && pendingAutoSnapQueueRef.current.some(x => x.systemAddress === curAddr);
           if (cmd.source === 'auto_director' && !urlForcesStreamMode && (plateBusyRef.current || hasQueuedSnapsForSys)) {
             returnToGalaxyWhenQueueEmptyRef.current = true;
+            if (!plateBusyRef.current && hasQueuedSnapsForSys && !postHonkSnapTimerRef.current && curAddr !== null) {
+              flushNextAutoSnapRef.current(curAddr, 120, { assumeExitedFss: true });
+            }
             return;
           }
+          cancelGalaxyReturnCountdown();
           setMode('galaxy');
           // Do not fight the active 3D hyperspace jump vector camera framing with a full-route zoom-out
           if (!hyperspaceVectorActiveRef.current) {
