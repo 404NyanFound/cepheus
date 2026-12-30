@@ -997,6 +997,8 @@ public sealed class CartographyEngineTests : IDisposable
             TerraformableWaterWorlds = "first_discovery",
             DoubleTerraformablePairs = "always",
             TerraformableHmcWorlds = "off",
+            NeutronStars = "unique",
+            WhiteDwarfs = "unique",
             PhenomenaPlanetaryCommon = "first_discovery",
             SkipFarthestFromSolRecord = true
         };
@@ -1008,6 +1010,8 @@ public sealed class CartographyEngineTests : IDisposable
         Assert.NotNull(reloaded.AutoDirector.AutoSnapPolicy);
         Assert.Equal("first_discovery", reloaded.AutoDirector.AutoSnapPolicy!.TerraformableWaterWorlds);
         Assert.Equal("always", reloaded.AutoDirector.AutoSnapPolicy.DoubleTerraformablePairs);
+        Assert.Equal("unique", reloaded.AutoDirector.AutoSnapPolicy.NeutronStars);
+        Assert.Equal("unique", reloaded.AutoDirector.AutoSnapPolicy.WhiteDwarfs);
         Assert.Equal("first_discovery", reloaded.AutoDirector.AutoSnapPolicy.PhenomenaPlanetaryCommon);
         Assert.True(reloaded.AutoDirector.AutomationRulesEnabled);
         Assert.NotNull(reloaded.AutoDirector.AutomationRules);

@@ -42,8 +42,10 @@ import {
   type DirectorExecutionTrace
 } from './utils/directorRuleEngine';
 import {
+  evaluateBodyAutoSnapPolicy,
   resolveAutoSnapPolicy,
-  shouldAutoSnapPersonalRecord
+  shouldAutoSnapPersonalRecord,
+  shouldAutoSnapPhenomenon
 } from './utils/autoSnapPolicy';
 import { planOptimalDssRoute } from './utils/dssRoutePlanner';
 import { classifyNotableBody } from './utils/nasaPlateRenderer';
@@ -822,7 +824,7 @@ export function App() {
       window.clearTimeout(postHonkSnapTimerRef.current);
       postHonkSnapTimerRef.current = null;
     }
-    const run = () => {
+    const run = async () => {
       postHonkSnapTimerRef.current = null;
       if (plateBusyRef.current) return;
       const gf = liveStatusRef.current?.guiFocus;
@@ -830,6 +832,8 @@ export function App() {
       if (gf === 10 && !opts.forceBypassDssWait) return; // Never interrupt active DSS probe mode!
 
       const q = pendingAutoSnapQueueRef.current;
+      const snapPolicy = resolveAutoSnapPolicy(settingsRef.current?.autoDirector);
+      let cachedDet = selectedDetailRef.current;
       while (q.length > 0) {
         const next = q[0];
         if (targetAddr !== undefined && next.systemAddress !== targetAddr) {
@@ -854,6 +858,39 @@ export function App() {
         if (autoSnappedBodiesRef.current.has(snapKey)) {
           continue;
         }
+
+        // Pre-dip / pre-snap policy gate: evaluate the body + system phenomena BEFORE dipping
+        // out of Galaxy View so routine Neutron Stars / White Dwarfs (in UNIQUE or OFF mode)
+        // never cause a pointless Galaxy -> Orrery -> Galaxy screen flicker!
+        if (next.bodyId !== null && !next.recordBadge) {
+          if (!cachedDet || cachedDet.system.systemAddress !== next.systemAddress) {
+            try {
+              cachedDet = await api.getSystemDetail(next.systemAddress);
+            } catch {
+              cachedDet = null;
+            }
+          }
+          if (cachedDet && cachedDet.system.systemAddress === next.systemAddress) {
+            const candidate = cachedDet.bodies.find(x => x.bodyId === next.bodyId);
+            if (candidate) {
+              const policyEval = evaluateBodyAutoSnapPolicy(candidate, cachedDet.bodies, snapPolicy, {
+                reasonHint: next.reasonHint
+              });
+              if (!policyEval.allowed) {
+                const phenomena = detectAstrophysicalInteractions(cachedDet.bodies);
+                const hasAllowedPhenomenon = phenomena.some(p => {
+                  const lead = p.primaryBody ?? candidate;
+                  return shouldAutoSnapPhenomenon(p.kind, p.autoSnap, lead, snapPolicy);
+                });
+                if (!hasAllowedPhenomenon) {
+                  autoSnappedBodiesRef.current.add(snapKey);
+                  continue;
+                }
+              }
+            }
+          }
+        }
+
         autoSnappedBodiesRef.current.add(snapKey);
 
         const shouldDip = !!next.dipFromGalaxy && modeRef.current === 'galaxy';
@@ -881,9 +918,11 @@ export function App() {
       }
     };
     if (delayMs > 0) {
-      postHonkSnapTimerRef.current = window.setTimeout(run, delayMs);
+      postHonkSnapTimerRef.current = window.setTimeout(() => {
+        void run();
+      }, delayMs);
     } else {
-      run();
+      void run();
     }
   };
 

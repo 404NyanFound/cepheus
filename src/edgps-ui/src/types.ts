@@ -45,7 +45,7 @@ export interface DirectorAutomationRule {
   stopPropagation: boolean;
 }
 
-export type AutoSnapRuleMode = 'off' | 'first_discovery' | 'always';
+export type AutoSnapRuleMode = 'off' | 'unique' | 'first_discovery' | 'always';
 
 export interface AutoSnapPolicy {
   enabled: boolean;

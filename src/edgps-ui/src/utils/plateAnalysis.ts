@@ -59,6 +59,35 @@ export interface PhenomenonInsetCapture {
   canvas: HTMLCanvasElement;
 }
 
+export interface MultiWorldInsetCapture {
+  bodyIds: number[];
+  headerLabel: string;
+  subLabel: string;
+  zoomBadge: string;
+  sourceUv: { u: number; v: number };
+  accentHex: string;
+  canvas: HTMLCanvasElement;
+}
+
+export interface MultiWorldCalloutAnchor {
+  bodyId: number;
+  shortTag: string;
+  subLabel: string;
+  accentHex: string;
+  u: number;
+  v: number;
+}
+
+export interface MultiWorldBundleData {
+  kind: 'trinary' | 'double_binary' | 'binary_pair' | 'double_terra';
+  architectureLabel: string;
+  primaryBodies: BodyRecord[];
+  moonCountsByBodyId: Record<number, number>;
+  barycenterPairs: [number, number][];
+  anchors: MultiWorldCalloutAnchor[];
+  insets: MultiWorldInsetCapture[];
+}
+
 export interface NasaPlateMetadata {
   systemName: string;
   systemDisplayName: string;
@@ -74,6 +103,7 @@ export interface NasaPlateMetadata {
   ringBlueprintAnchors?: RingBlueprintAnchors | null;
   phenomenonBlueprintAnchors?: PhenomenonBlueprintAnchor[] | null;
   phenomenonInsetCaptures?: PhenomenonInsetCapture[] | null;
+  multiWorldBundle?: MultiWorldBundleData | null;
   timestampIso?: string;
 }
 
@@ -245,15 +275,81 @@ export function classifyNotableBody(
 
     if (sub === 'H' || sub === 'SupermassiveBlackHole') {
       notable = true; freak = true;
-      tags.push(sub === 'SupermassiveBlackHole' ? 'SUPERMASSIVE BH' : 'BLACK HOLE');
-      reasons.push('Gravitational singularity warping spacetime with an Einstein ring.');
+      const bhMass = b.mass ?? 0;
+      const bhAgeMy = b.ageMY ?? 9999;
+      const bhRot = b.rotationPeriod !== null && b.rotationPeriod !== undefined ? Math.abs(b.rotationPeriod) : 0;
+      const bhCount = (allBodies ?? []).filter(
+        x => x.category === 'Star' && (x.subType === 'H' || x.subType === 'SupermassiveBlackHole')
+      ).length;
+      const bhTraits: string[] = [];
+
+      if (sub === 'SupermassiveBlackHole') {
+        tags.push('👑 SUPERMASSIVE BH');
+      } else if (bhRot > 0 && bhRot <= 0.002) {
+        const ms = bhRot * 1000;
+        const hz = Math.round(1 / bhRot);
+        tags.push(`⚡ EXTREMAL KERR BH (${ms.toFixed(2)}ms)`);
+        bhTraits.push(`near-extremal Kerr frame-dragging spin (${ms.toFixed(2)} ms / ${hz.toLocaleString()} Hz)`);
+      } else if (bhMass >= 15) {
+        tags.push(`👑 HEAVYWEIGHT ${bhMass.toFixed(1)} M☉ BH`);
+        bhTraits.push(`massive ${bhMass.toFixed(2)} M☉ gravitational singularity`);
+      } else if (bhMass > 0 && bhMass <= 2.65) {
+        tags.push(`💎 MASS-GAP ${bhMass.toFixed(2)} M☉ BH`);
+        bhTraits.push(`featherweight ${bhMass.toFixed(2)} M☉ Tolman–Oppenheimer–Volkoff mass-gap black hole`);
+      } else if (bhAgeMy > 0 && bhAgeMy <= 50) {
+        tags.push(`🔥 NEWBORN ${Math.round(bhAgeMy)} MY BH`);
+        bhTraits.push(`newly collapsed ${Math.round(bhAgeMy)} MY core-collapse black hole`);
+      } else {
+        tags.push('BLACK HOLE');
+      }
+
+      // Secondary notable BH badges (stack cleanly if a BH has multiple standout traits!)
+      if (sub !== 'SupermassiveBlackHole') {
+        if (bhMass >= 15 && !tags.some(t => t.includes('HEAVYWEIGHT'))) {
+          tags.push(`👑 ${bhMass.toFixed(1)} M☉ HEAVYWEIGHT`);
+          bhTraits.push(`${bhMass.toFixed(1)} M☉ heavyweight mass`);
+        } else if (bhMass > 0 && bhMass <= 2.65 && !tags.some(t => t.includes('MASS-GAP'))) {
+          tags.push(`💎 ${bhMass.toFixed(2)} M☉ MASS-GAP`);
+          bhTraits.push(`${bhMass.toFixed(2)} M☉ mass-gap boundary`);
+        }
+        if (bhAgeMy > 0 && bhAgeMy <= 50 && !tags.some(t => t.includes('NEWBORN'))) {
+          tags.push(`🔥 NEWBORN ${Math.round(bhAgeMy)} MY`);
+          bhTraits.push(`${Math.round(bhAgeMy)} MY newborn age`);
+        }
+      }
+      if (bhCount >= 2) {
+        tags.push(`👑 ${bhCount}× MULTI-BH SYSTEM`);
+        bhTraits.push(`member of a ${bhCount}-black-hole system`);
+      }
+      if (hasTrueRing) {
+        tags.push('👑 RINGED BLACK HOLE');
+        bhTraits.push('encircled by a planetary ring system');
+      }
+
+      reasons.push(
+        bhTraits.length > 0
+          ? `Gravitational singularity warping spacetime with an Einstein ring — ${bhTraits.join(', ')}.`
+          : 'Gravitational singularity warping spacetime with an Einstein ring.'
+      );
     } else if (sub === 'N') {
       notable = true; freak = true;
       const absRot = b.rotationPeriod !== null && b.rotationPeriod !== undefined ? Math.abs(b.rotationPeriod) : 0;
+      const nTempK = b.surfaceTemperature ?? 0;
+      const nAgeMy = b.ageMY ?? 9999;
+      const nMass = b.mass ?? 0;
       if (absRot > 0 && absRot <= 0.05) {
         const hz = Math.round(1 / absRot);
         tags.push(`⚡ ${hz} Hz MILLISECOND PULSAR`);
         reasons.push(`Ultra-rapid millisecond pulsar spinning at ${hz} Hz (${(absRot * 1000).toFixed(1)} ms period) — FSD supercharge capable.`);
+      } else if ((nAgeMy > 0 && nAgeMy <= 20 && absRot >= 1.5) || (absRot >= 3.5 && nTempK >= 4_000_000) || absRot >= 6.0) {
+        tags.push('👑 MAGNETAR');
+        reasons.push(`Slow magnetically-braked neutron star (${absRot.toFixed(2)}s spin, ${(nTempK / 1e6).toFixed(2)}M K crust) in the McGill Magnetar regime.`);
+      } else if (nMass >= 1.40) {
+        tags.push(`⚡ HEAVY ${nMass.toFixed(2)} M☉ NEUTRON`);
+        reasons.push(`Unusually massive ${nMass.toFixed(2)} M☉ neutron star compressed to ${b.radius ? (b.radius / 1000).toFixed(1) : '?'} km radius.`);
+      } else if (nTempK >= 10_000_000) {
+        tags.push(`🔥 ${(nTempK / 1e6).toFixed(1)}M K ULTRA-HOT NEUTRON`);
+        reasons.push(`Blistering ${(nTempK / 1e6).toFixed(2)}M K X-ray hot neutron remnant.`);
       } else {
         tags.push('NEUTRON STAR');
         reasons.push('Degenerate relativistic stellar remnant (FSD supercharge capable).');
@@ -276,8 +372,38 @@ export function classifyNotableBody(
       reasons.push('Extreme-luminosity blue supergiant.');
     } else if (/^D/i.test(sub)) {
       notable = true; freak = true;
-      tags.push('WHITE DWARF');
-      reasons.push('Compact electron-degenerate stellar core with twin synchrotron jets.');
+      const subUpWd = sub.trim().toUpperCase();
+      const wdMass = b.mass ?? 0;
+      const wdTemp = b.surfaceTemperature ?? 0;
+      const wdRot = b.rotationPeriod !== null && b.rotationPeriod !== undefined ? Math.abs(b.rotationPeriod) : 0;
+      if (subUpWd === 'DAV' || subUpWd === 'DBV' || subUpWd === 'DCV') {
+        tags.push(`💎 PULSATING ${subUpWd} WHITE DWARF`);
+        reasons.push(`Rare non-radial g-mode pulsating (${subUpWd}) degenerate white dwarf.`);
+      } else if (subUpWd === 'DAZ' || subUpWd === 'DBZ') {
+        tags.push(`💎 METAL-POLLUTED ${subUpWd} WD`);
+        reasons.push(`Rare metal-polluted ${subUpWd} white dwarf actively accreting shredded planetary debris.`);
+      } else if (subUpWd === 'DQ') {
+        tags.push('💎 CARBON DQ WHITE DWARF');
+        reasons.push('Rare carbon-dredge-up DQ white dwarf with carbon molecular Swan bands.');
+      } else if (subUpWd === 'DO' || subUpWd === 'DOV' || subUpWd === 'DAO') {
+        tags.push(`💎 ULTRA-HOT ${subUpWd} WHITE DWARF`);
+        reasons.push(`Rare ionized-helium ${subUpWd} newly exposed white dwarf core.`);
+      } else if (wdMass >= 1.15) {
+        tags.push(`👑 ${wdMass.toFixed(2)} M☉ CHANDRASEKHAR WD`);
+        reasons.push(`Extreme near-Chandrasekhar ${wdMass.toFixed(2)} M☉ massive white dwarf (Type Ia progenitor regime).`);
+      } else if (wdTemp >= 30_000) {
+        tags.push(`🔥 ${Math.round(wdTemp).toLocaleString()} K NEWBORN WD`);
+        reasons.push(`Scorching newly exposed ${Math.round(wdTemp).toLocaleString()} K white dwarf core.`);
+      } else if (wdTemp > 0 && wdTemp <= 4_200) {
+        tags.push(`💎 CRYSTALLIZING ${Math.round(wdTemp).toLocaleString()} K WD`);
+        reasons.push(`Ancient ${Math.round(wdTemp).toLocaleString()} K white dwarf cooling into a crystallized carbon-oxygen diamond core.`);
+      } else if (wdRot > 0 && wdRot <= 3_600) {
+        tags.push(`⚡ ${(wdRot / 60).toFixed(0)}m RAPID-SPIN WD`);
+        reasons.push(`Ultra-fast magnetized white dwarf spinning once every ${(wdRot / 60).toFixed(1)} minutes.`);
+      } else {
+        tags.push('WHITE DWARF');
+        reasons.push('Compact electron-degenerate stellar core with twin synchrotron jets.');
+      }
     } else if (isSupergiant) {
       notable = true; freak = true;
       tags.push(rSol >= 25 ? `SUPERGIANT ${rSol.toFixed(0)} R☉` : 'SUPERGIANT STAR');
@@ -288,16 +414,22 @@ export function classifyNotableBody(
       reasons.push(`Ultra-hot ${Math.round(b.surfaceTemperature).toLocaleString()} K luminous blue star.`);
     }
 
-    if (hasTrueRing) {
+    const isBrownDwarfStar = /^(L|T|Y)$/i.test(sub);
+    const maxStarRingM = hasTrueRing
+      ? (b.rings ?? []).filter(r => !/\bbelt\b/i.test(r.name)).reduce((m, r) => Math.max(m, r.outerRad), 0)
+      : 0;
+    if (hasTrueRing && (!isBrownDwarfStar || maxStarRingM >= 2_000_000_000)) {
       notable = true; freak = true;
-      tags.unshift(isExoticRemnant ? '👑 RINGED REMNANT' : 'RINGED STAR');
+      tags.unshift(isExoticRemnant ? '👑 RINGED REMNANT' : isBrownDwarfStar ? '👑 MEGA-RING BROWN DWARF' : 'RINGED STAR');
       reasons.unshift(
         isExoticRemnant
           ? 'HOLY GRAIL — Compact stellar remnant encircled by a true planetary ring system!'
-          : 'Rare stellar body encircled by a true planetary-style ring system.'
+          : isBrownDwarfStar
+            ? 'Colossal multi-million-km ring system encircling a brown dwarf!'
+            : 'Rare stellar body encircled by a true planetary-style ring system.'
       );
     }
-    if (oblate >= 0.10) {
+    if (oblate >= 0.14) {
       notable = true; freak = true;
       tags.push(`OBLATE f=${oblate.toFixed(2)}`);
       reasons.push('Extreme rapid-spinning star visibly flattened by centrifugal force.');
@@ -394,7 +526,7 @@ export function classifyNotableBody(
       notable = true; isRareClass = true; freak = true;
       tags.push('WATER GIANT');
       reasons.push('Rare super-dense volatile water giant.');
-    } else if (subLower.includes('helium-rich') || subLower.includes('helium gas')) {
+    } else if (subLower.includes('helium')) {
       notable = true; isRareClass = true; freak = true;
       tags.push('HELIUM-RICH GIANT');
       reasons.push('Unusually elevated atmospheric helium fraction.');
@@ -408,6 +540,21 @@ export function classifyNotableBody(
     // but still earn a tag if the giant qualifies via another freak anomaly or record!
     if (subLower.includes('gas giant with') && subLower.includes('life')) {
       tags.push('LIFE-BEARING GIANT');
+    }
+
+    // Super-Radius Landable World (R >= 12,000 km -> ~2x-3x Earth radius landable giant!)
+    if (b.landable && b.radius !== null && b.radius !== undefined && b.radius >= 12_000_000) {
+      notable = true; freak = true;
+      const rKm = Math.round(b.radius / 1000);
+      tags.push(`👑 SUPER-RADIUS LANDABLE (${rKm.toLocaleString()} KM)`);
+      reasons.push(`Colossal landable world spanning ${(rKm / 6371).toFixed(2)}× Earth's radius (${rKm.toLocaleString()} km)!`);
+    }
+
+    // Stellar-Temperature Scorched World (non-gas planet hotter than a K-type star photosphere >= 5,000 K!)
+    if (!isGasGiant && b.surfaceTemperature !== null && b.surfaceTemperature !== undefined && b.surfaceTemperature >= 5_000) {
+      notable = true; freak = true;
+      tags.push(`🔥 STELLAR-TEMP WORLD (${Math.round(b.surfaceTemperature).toLocaleString()} K)`);
+      reasons.push(`Incandescent ${Math.round(b.surfaceTemperature).toLocaleString()} K world hotter than a K-type star's photosphere!`);
     }
 
     // Ultra-hot photoevaporating Jupiter (glowing comet-tail gas giant!)

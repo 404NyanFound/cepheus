@@ -82,8 +82,10 @@ public sealed class AutoSnapPolicySettings
     public string DoubleTerraformablePairs { get; set; } = "always";
     public string RingResourceBlueprints { get; set; } = "always";
     public string BlackHoles { get; set; } = "always";
-    public string NeutronStars { get; set; } = "always";
-    public string WhiteDwarfs { get; set; } = "always";
+    /// <summary>off | unique | first_discovery | always (unique = MSP, Magnetar, Heavy >= 1.4 M_sun, >= 10M K, Young <= 50 MY, or Ringed)</summary>
+    public string NeutronStars { get; set; } = "unique";
+    /// <summary>off | unique | first_discovery | always (unique = DAV/DBV/DCV/DAZ/DBZ/DQ/DO/DAO, >= 1.15 M_sun, >= 30k K, <= 4.2k K, <= 1h spin, or Ringed)</summary>
+    public string WhiteDwarfs { get; set; } = "unique";
     public string SupergiantsAndExotics { get; set; } = "always";
     public string StellarClustersAndBinaries { get; set; } = "always";
     public string PlanetaryFreaks { get; set; } = "always";

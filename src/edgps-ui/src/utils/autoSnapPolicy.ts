@@ -15,6 +15,7 @@ export interface AutoSnapCategoryMeta {
   label: string;
   description: string;
   highlight?: 'rare' | 'grail';
+  supportsUnique?: boolean;
 }
 
 export const AUTO_SNAP_CATEGORIES: AutoSnapCategoryMeta[] = [
@@ -76,20 +77,23 @@ export const AUTO_SNAP_CATEGORIES: AutoSnapCategoryMeta[] = [
     key: 'blackHoles',
     group: 'stars',
     label: 'Black Holes & Supermassive BHs',
-    description: 'Stellar-mass & supermassive singularities with Einstein lensing rings.',
-    highlight: 'grail'
+    description: 'Stellar-mass & supermassive singularities. Optional UNIQUE mode snaps only Supermassive, Heavy (≥15 M☉), Mass-Gap (≤2.65 M☉), Extremal Kerr (≤2ms spin), Newborn (≤50 MY), Multi-BH, or Ringed BHs.',
+    highlight: 'grail',
+    supportsUnique: true
   },
   {
     key: 'neutronStars',
     group: 'stars',
     label: 'Neutron Stars & Millisecond Pulsars',
-    description: 'Relativistic FSD-supercharge neutron stars & rapid millisecond pulsars.'
+    description: 'UNIQUE snaps only Millisecond Pulsars (≤50ms), Magnetars, Heavy (≥1.4 M☉), Ultra-Hot (≥10M K / ≤50 MY), or Ringed Neutrons.',
+    supportsUnique: true
   },
   {
     key: 'whiteDwarfs',
     group: 'stars',
     label: 'White Dwarfs',
-    description: 'Electron-degenerate stellar remnants with relativistic jets.'
+    description: 'UNIQUE snaps only Rare Spectral Classes (DAV/DBV/DCV/DAZ/DBZ/DQ/DO/DAO), Massive (≥1.15 M☉), Scorching (≥30k K), Crystallizing (≤4.2k K), Rapid (≤1h), or Ringed WDs.',
+    supportsUnique: true
   },
   {
     key: 'supergiantsAndExotics',
@@ -110,7 +114,7 @@ export const AUTO_SNAP_CATEGORIES: AutoSnapCategoryMeta[] = [
     key: 'planetaryFreaks',
     group: 'freaks',
     label: 'Planetary & Orbital Freaks ("Freaks of Nature")',
-    description: 'Ringed terraformables/landables, 4M+ km Mega-Rings, Shepherd & Speed-Orbit moons, ≥2.5G landables, Water/Helium/Class V giants, rich moon systems, hyper-spinners & extreme eccentric/inclined orbits.',
+    description: 'Ringed terraformables/landables, 4M+ km Mega-Rings, Super-Radius Landables (≥12,000 km), Stellar-Temp Worlds (≥5,000 K), Shepherd/Speed Moons, ≥3.0G landables, Water/Helium/Class V giants, rich moon systems & comet orbits.',
     highlight: 'rare'
   },
 
@@ -162,8 +166,8 @@ export const DEFAULT_AUTO_SNAP_POLICY: AutoSnapPolicy = {
   doubleTerraformablePairs: 'always',
   ringResourceBlueprints: 'always',
   blackHoles: 'always',
-  neutronStars: 'always',
-  whiteDwarfs: 'always',
+  neutronStars: 'unique',
+  whiteDwarfs: 'unique',
   supergiantsAndExotics: 'always',
   stellarClustersAndBinaries: 'always',
   planetaryFreaks: 'always',
@@ -221,8 +225,8 @@ export const AUTO_SNAP_PRESETS: { id: string; label: string; description: string
       doubleTerraformablePairs: 'always',
       ringResourceBlueprints: 'off',
       blackHoles: 'always',
-      neutronStars: 'off',
-      whiteDwarfs: 'off',
+      neutronStars: 'unique',
+      whiteDwarfs: 'unique',
       supergiantsAndExotics: 'off',
       stellarClustersAndBinaries: 'always',
       planetaryFreaks: 'off',
@@ -264,7 +268,7 @@ export const AUTO_SNAP_PRESETS: { id: string; label: string; description: string
   }
 ];
 
-const VALID_MODES = new Set<string>(['off', 'first_discovery', 'always']);
+const VALID_MODES = new Set<string>(['off', 'unique', 'first_discovery', 'always']);
 
 function normMode(val: unknown, fallback: AutoSnapRuleMode): AutoSnapRuleMode {
   return typeof val === 'string' && VALID_MODES.has(val) ? (val as AutoSnapRuleMode) : fallback;
@@ -343,9 +347,81 @@ export function getHostPlanetOfBody(b: BodyRecord, allBodies?: BodyRecord[]): Bo
   return null;
 }
 
-export function passesSnapMode(mode: AutoSnapRuleMode, body?: BodyRecord | null): boolean {
+const RARE_WD_CLASSES = new Set<string>(['DAV', 'DBV', 'DCV', 'DAZ', 'DBZ', 'DQ', 'DO', 'DOV', 'DAO']);
+
+export function isUniqueNeutronStar(b: BodyRecord): boolean {
+  if (b.category !== 'Star' || (b.subType ?? '').trim() !== 'N') return false;
+  const hasTrueRing = (b.rings ?? []).some(r => !/\bbelt\b/i.test(r.name));
+  if (hasTrueRing) return true;
+  const absRot = b.rotationPeriod !== null && b.rotationPeriod !== undefined ? Math.abs(b.rotationPeriod) : 0;
+  const tempK = b.surfaceTemperature ?? 0;
+  const ageMy = b.ageMY ?? 9999;
+  const massSol = b.mass ?? 0;
+  // Millisecond pulsar (<= 50 ms / >= 20 Hz)
+  if (absRot > 0 && absRot <= 0.05) return true;
+  // McGill Magnetar regime
+  if ((ageMy > 0 && ageMy <= 20 && absRot >= 1.5) || (absRot >= 3.5 && tempK >= 4_000_000) || absRot >= 6.0) return true;
+  // Heavy TOV-regime neutron star (>= 1.40 M_sun)
+  if (massSol >= 1.40) return true;
+  // Ultra-hot (>= 10M K) or genuinely young (<= 50 MY) remnant
+  if (tempK >= 10_000_000 || (ageMy > 0 && ageMy <= 50)) return true;
+  return false;
+}
+
+export function isUniqueWhiteDwarf(b: BodyRecord): boolean {
+  if (b.category !== 'Star') return false;
+  const subUp = (b.subType ?? '').trim().toUpperCase();
+  if (!subUp.startsWith('D')) return false;
+  const hasTrueRing = (b.rings ?? []).some(r => !/\bbelt\b/i.test(r.name));
+  if (hasTrueRing) return true;
+  if (RARE_WD_CLASSES.has(subUp)) return true;
+  const massSol = b.mass ?? 0;
+  const tempK = b.surfaceTemperature ?? 0;
+  const absRot = b.rotationPeriod !== null && b.rotationPeriod !== undefined ? Math.abs(b.rotationPeriod) : 0;
+  // Near-Chandrasekhar massive WD (>= 1.15 M_sun)
+  if (massSol >= 1.15) return true;
+  // Scorching newborn WD (>= 30,000 K) or ancient crystallizing diamond-core WD (<= 4,200 K)
+  if (tempK >= 30_000 || (tempK > 0 && tempK <= 4_200)) return true;
+  // Rapid-spinning magnetized WD (<= 1 hour)
+  if (absRot > 0 && absRot <= 3_600) return true;
+  return false;
+}
+
+export function isUniqueBlackHole(b: BodyRecord, allBodies?: BodyRecord[]): boolean {
+  if (b.category !== 'Star') return false;
+  const sub = (b.subType ?? '').trim();
+  if (sub !== 'H' && sub !== 'SupermassiveBlackHole') return false;
+  if (sub === 'SupermassiveBlackHole') return true;
+  const hasTrueRing = (b.rings ?? []).some(r => !/\bbelt\b/i.test(r.name));
+  if (hasTrueRing) return true;
+  const massSol = b.mass ?? 0;
+  const ageMy = b.ageMY ?? 9999;
+  const absRot = b.rotationPeriod !== null && b.rotationPeriod !== undefined ? Math.abs(b.rotationPeriod) : 0;
+  // Extremal Kerr spinner (<= 2 ms -> near Thorne-Kerr horizon spin limit a* ~ 1)
+  if (absRot > 0 && absRot <= 0.002) return true;
+  // Heavyweight stellar BH (>= 15 M_sun) or Lower Mass-Gap / TOV-boundary BH (<= 2.65 M_sun)
+  if (massSol >= 15 || (massSol > 0 && massSol <= 2.65)) return true;
+  // Newborn black hole (<= 50 MY)
+  if (ageMy > 0 && ageMy <= 50) return true;
+  // Multi-Black-Hole system (>= 2 BHs in the same star system)
+  if (allBodies && allBodies.filter(x => x.category === 'Star' && (x.subType === 'H' || x.subType === 'SupermassiveBlackHole')).length >= 2) {
+    return true;
+  }
+  return false;
+}
+
+export function passesSnapMode(mode: AutoSnapRuleMode, body?: BodyRecord | null, allBodies?: BodyRecord[]): boolean {
   if (mode === 'off') return false;
   if (mode === 'always') return true;
+  if (mode === 'unique') {
+    if (!body) return false;
+    const sub = (body.subType ?? '').trim();
+    const subUp = sub.toUpperCase();
+    if (sub === 'H' || sub === 'SupermassiveBlackHole') return isUniqueBlackHole(body, allBodies);
+    if (subUp === 'N') return isUniqueNeutronStar(body);
+    if (subUp.startsWith('D')) return isUniqueWhiteDwarf(body);
+    return true;
+  }
   // first_discovery
   if (!body) return true;
   return Boolean(body.firstDiscoveredByCmdr || !body.wasDiscovered);
@@ -484,16 +560,21 @@ export function evaluateBodyAutoSnapPolicy(
 
   if (isStar) {
     if (sub === 'H' || sub === 'SupermassiveBlackHole') {
-      return { allowed: passesSnapMode(policy.blackHoles, b), forcedByPolicy: false, matchedKey: 'blackHoles' };
+      return { allowed: passesSnapMode(policy.blackHoles, b, allBodies), forcedByPolicy: false, matchedKey: 'blackHoles' };
     }
     if (sub === 'N') {
-      return { allowed: passesSnapMode(policy.neutronStars, b), forcedByPolicy: false, matchedKey: 'neutronStars' };
+      return { allowed: passesSnapMode(policy.neutronStars, b, allBodies), forcedByPolicy: false, matchedKey: 'neutronStars' };
     }
     if (/^D/i.test(sub)) {
-      return { allowed: passesSnapMode(policy.whiteDwarfs, b), forcedByPolicy: false, matchedKey: 'whiteDwarfs' };
+      return { allowed: passesSnapMode(policy.whiteDwarfs, b, allBodies), forcedByPolicy: false, matchedKey: 'whiteDwarfs' };
     }
     const lumUp = (b.luminosity ?? '').trim().toUpperCase();
     const rSol = b.radius && b.radius > 0 ? b.radius / 696_340_000 : 0;
+    const isBrownDwarf = /^(L|T|Y)$/i.test(sub);
+    const maxStarRingOuterM = hasTrueRing
+      ? (b.rings ?? []).filter(r => !/\bbelt\b/i.test(r.name)).reduce((m, r) => Math.max(m, r.outerRad), 0)
+      : 0;
+    const isRingedTrueStar = hasTrueRing && (!isBrownDwarf || maxStarRingOuterM >= 2_000_000_000);
     const isSupergiant =
       subLower.includes('supergiant') ||
       (lumUp.startsWith('I') && !lumUp.startsWith('IV') && !lumUp.startsWith('III') && !lumUp.startsWith('II')) ||
@@ -508,8 +589,8 @@ export function evaluateBodyAutoSnapPolicy(
       sub.toUpperCase() === 'O' ||
       isSupergiant ||
       (b.surfaceTemperature ?? 0) >= 30000 ||
-      hasTrueRing ||
-      oblate >= 0.10
+      isRingedTrueStar ||
+      oblate >= 0.14
     ) {
       return {
         allowed: passesSnapMode(policy.supergiantsAndExotics, b),
@@ -567,9 +648,11 @@ export function evaluateBodyAutoSnapPolicy(
   const isRoastingGiant = isGasGiant && (b.surfaceTemperature ?? 0) >= 2000;
   const isRareGiant =
     subLower.includes('water giant') ||
-    subLower.includes('helium-rich') ||
-    subLower.includes('helium gas') ||
+    subLower.includes('helium') ||
     (subLower.includes('class v gas') && (b.surfaceTemperature ?? 0) >= 1400);
+  const isSuperRadiusLandable = b.landable && (b.radius ?? 0) >= 12_000_000;
+  const isTinyPotatoMoon = b.landable && (b.radius ?? 0) > 0 && (b.radius ?? 0) <= 280_000;
+  const isStellarTempWorld = !isGasGiant && (b.surfaceTemperature ?? 0) >= 5_000;
   const absRot = b.rotationPeriod !== null && b.rotationPeriod !== undefined ? Math.abs(b.rotationPeriod) : 0;
   const isHyperSpin = absRot >= 10 && absRot <= 900;
   const absOrb = b.orbitalPeriod !== null && b.orbitalPeriod !== undefined ? Math.abs(b.orbitalPeriod) : 0;
@@ -581,17 +664,24 @@ export function evaluateBodyAutoSnapPolicy(
     (hostPlanet.rings ?? [])
       .filter(r => !/\bbelt\b/i.test(r.name) && r.outerRad > r.innerRad)
       .some(r => b.semiMajorAxis! >= r.innerRad * 0.88 && b.semiMajorAxis! <= r.outerRad * 1.15);
+  const directMoonCount = allBodies.filter(
+    x => x.category === 'Planet' && x.bodyId !== b.bodyId && x.parentBodyId === b.bodyId
+  ).length;
+  const isRichMoonSystem = isGasGiant ? directMoonCount >= 10 : directMoonCount >= 5;
   const isFreak =
     isMegaRing ||
     isRoastingGiant ||
     isRareGiant ||
+    isSuperRadiusLandable ||
+    isTinyPotatoMoon ||
+    isStellarTempWorld ||
     isHyperSpin ||
     isSpeedMoon ||
     isShepherdMoon ||
+    isRichMoonSystem ||
     (hasTrueRing && (isTerra || b.landable)) ||
-    gEarth >= 2.5 ||
-    (b.eccentricity ?? 0) >= 0.45 ||
-    Math.abs(b.orbitalInclination ?? 0) >= 45;
+    gEarth >= 3.0 ||
+    (b.eccentricity ?? 0) >= 0.70;
 
   if (isFreak && passesSnapMode(policy.planetaryFreaks, b)) {
     return { allowed: true, forcedByPolicy: false, matchedKey: 'planetaryFreaks' };

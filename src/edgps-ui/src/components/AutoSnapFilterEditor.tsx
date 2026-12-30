@@ -50,8 +50,9 @@ const GROUPS: {
   }
 ];
 
-const MODE_OPTIONS: { id: AutoSnapRuleMode; label: string; activeCls: string }[] = [
+const MODE_OPTIONS: { id: AutoSnapRuleMode; label: string; activeCls: string; uniqueOnly?: boolean }[] = [
   { id: 'off', label: 'OFF', activeCls: 'bg-zinc-700/70 text-zinc-200 border-zinc-500/70' },
+  { id: 'unique', label: 'UNIQUE', activeCls: 'bg-fuchsia-500/25 text-fuchsia-200 border-fuchsia-400/70', uniqueOnly: true },
   { id: 'first_discovery', label: '1ST DISC', activeCls: 'bg-amber-500/25 text-amber-200 border-amber-400/70' },
   { id: 'always', label: 'ALWAYS', activeCls: 'bg-emerald-500/25 text-emerald-200 border-emerald-400/70' }
 ];
@@ -169,7 +170,7 @@ export const AutoSnapFilterEditor: React.FC<AutoSnapFilterEditorProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1 shrink-0">
-                        {MODE_OPTIONS.map(opt => {
+                        {MODE_OPTIONS.filter(opt => !opt.uniqueOnly || cat.supportsUnique).map(opt => {
                           const isSelected = cur === opt.id;
                           return (
                             <button
