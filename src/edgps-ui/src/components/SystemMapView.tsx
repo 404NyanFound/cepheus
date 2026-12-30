@@ -13,6 +13,7 @@ import {
   formatCredits,
   getPlanetColor,
   getStarColor,
+  type AutoSnapPolicy,
   type BodyRecord,
   type LiveShipStatus,
   type ShipLoadoutSnapshot,
@@ -60,6 +61,7 @@ interface SystemMapViewProps {
   shipName?: string | null;
   commanderName?: string | null;
   allowAutoSnapshots?: boolean;
+  autoSnapPolicy?: AutoSnapPolicy;
   scanCompleteForSnaps?: boolean;
   autoSnapshotTrigger?: { systemAddress?: number; bodyId: number | null; reasonHint?: string; recordBadge?: { key: string; title: string; value: string }; returnToGalaxyAfter?: boolean; seq: number } | null;
   exportPlateTrigger?: ManualExportPlateTrigger | null;
@@ -79,6 +81,7 @@ interface SystemMapViewProps {
   edsmChecking: boolean;
   orreryControlTrigger?: { command: string; seq: number } | null;
   focusBodyTrigger?: { bodyId: number; seq: number } | null;
+  directorSidebarReq?: { tab: 'dossier' | 'survey' | 'astro' | 'genesis'; ruleName: string; seq: number } | null;
   takeoverActive?: boolean;
   schematicModeReq?: { mode: 'hierarchy' | 'scale_1to1'; seq: number } | null;
   onSetSubView: (view: 'schematic' | 'orrery') => void;
@@ -300,6 +303,7 @@ export const SystemMapView: React.FC<SystemMapViewProps> = ({
   shipName = null,
   commanderName = null,
   allowAutoSnapshots = false,
+  autoSnapPolicy,
   scanCompleteForSnaps = true,
   autoSnapshotTrigger = null,
   exportPlateTrigger = null,
@@ -319,6 +323,7 @@ export const SystemMapView: React.FC<SystemMapViewProps> = ({
   edsmChecking,
   orreryControlTrigger,
   focusBodyTrigger = null,
+  directorSidebarReq = null,
   takeoverActive = false,
   schematicModeReq = null,
   onSetSubView,
@@ -329,7 +334,9 @@ export const SystemMapView: React.FC<SystemMapViewProps> = ({
   const [showBelts, setShowBelts] = useState(false);
   const [schematicMode, setSchematicMode] = useState<'hierarchy' | 'scale_1to1'>('hierarchy');
   const [showSmartBuiltPanel, setShowSmartBuiltPanel] = useState(false);
-  const [rightSidebarTab, setRightSidebarTab] = useState<'dossier' | 'survey' | 'astro' | 'genesis'>('dossier');
+  const [rightSidebarTab, setRightSidebarTab] = useState<'dossier' | 'survey' | 'astro' | 'genesis'>(
+    () => directorSidebarReq?.tab ?? 'dossier'
+  );
   const [showGenesisForecast, setShowGenesisForecast] = useState(false);
   const [futureEpochMY, setFutureEpochMY] = useState<number>(0);
   const [showAstroLocal, setShowAstroLocal] = useState(defaultShowAstrophysicalInteractions);
@@ -445,44 +452,28 @@ export const SystemMapView: React.FC<SystemMapViewProps> = ({
     ]
   );
 
-  // Live SYSTEM Auto-Director: when FSS completes (allBodiesFound flips false -> true on the live SYSTEM tab),
-  // automatically focus the SURVEY sidebar tab if high-value DSS stops, priority rings, or Genesis boosters remain!
+  // Director Automation Rules sidebar sync + system change reset
   const [surveyAutoDirected, setSurveyAutoDirected] = useState(false);
-  const prevFssStateRef = useRef<{ systemAddress: number; allBodiesFound: boolean }>({
-    systemAddress: detail.system.systemAddress,
-    allBodiesFound: detail.system.allBodiesFound
-  });
+  const lastDirectorSidebarSeqRef = useRef<number>(directorSidebarReq?.seq ?? 0);
+  const prevSystemAddrForDockRef = useRef<number>(detail.system.systemAddress);
 
   useEffect(() => {
-    const prev = prevFssStateRef.current;
-    const currAddr = detail.system.systemAddress;
-    const currDone = detail.system.allBodiesFound;
-    prevFssStateRef.current = { systemAddress: currAddr, allBodiesFound: currDone };
-
-    if (prev.systemAddress !== currAddr) {
+    if (prevSystemAddrForDockRef.current !== detail.system.systemAddress) {
+      prevSystemAddrForDockRef.current = detail.system.systemAddress;
       setSurveyAutoDirected(false);
       setFutureEpochMY(0);
-      return;
     }
+  }, [detail.system.systemAddress]);
 
-    const isLiveSystemPage = liveStatus !== null && !streamMode;
-    const hasActionableBoosters = genesisForecast.confidenceBoosters.some((b) => b.bodyId !== null);
-    const hasActionableSurvey =
-      unmappedDssBadgeCount > 0 || pendingRingSurveyCount > 0 || hasActionableBoosters;
-
-    if (isLiveSystemPage && !prev.allBodiesFound && currDone && hasActionableSurvey) {
-      setRightSidebarTab('survey');
-      setSurveyAutoDirected(true);
+  useEffect(() => {
+    if (!directorSidebarReq || directorSidebarReq.seq === lastDirectorSidebarSeqRef.current) return;
+    lastDirectorSidebarSeqRef.current = directorSidebarReq.seq;
+    setRightSidebarTab(directorSidebarReq.tab);
+    setSurveyAutoDirected(directorSidebarReq.tab === 'survey');
+    if (directorSidebarReq.tab === 'genesis') {
+      setShowGenesisForecast(true);
     }
-  }, [
-    detail.system.systemAddress,
-    detail.system.allBodiesFound,
-    liveStatus,
-    streamMode,
-    unmappedDssBadgeCount,
-    pendingRingSurveyCount,
-    genesisForecast.confidenceBoosters
-  ]);
+  }, [directorSidebarReq?.seq, directorSidebarReq?.tab]);
 
   const surveyPriorityCount =
     unmappedDssBadgeCount +
@@ -1011,6 +1002,7 @@ export const SystemMapView: React.FC<SystemMapViewProps> = ({
               focusBodyTrigger={focusBodyTrigger}
               takeoverActive={takeoverActive}
               allowAutoSnapshots={allowAutoSnapshots && !futureProjection.isFuture}
+              autoSnapPolicy={autoSnapPolicy}
               autoSnapshotTrigger={autoSnapshotTrigger}
               exportPlateTrigger={exportPlateTrigger}
               onPlateBusyChange={onPlateBusyChange}

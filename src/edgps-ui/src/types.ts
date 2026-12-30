@@ -1,3 +1,76 @@
+export type DirectorTriggerId =
+  | 'dss_entered'
+  | 'dss_exited'
+  | 'dss_scan_complete'
+  | 'fss_entered'
+  | 'fss_exited'
+  | 'fss_all_bodies_found'
+  | 'body_target_locked'
+  | 'approach_or_touchdown'
+  | 'fsd_arrived';
+
+export type DirectorConditionId =
+  | 'always'
+  | 'has_survey_targets'
+  | 'no_survey_targets'
+  | 'has_astro_phenomena'
+  | 'has_genesis_candidates'
+  | 'target_is_high_value'
+  | 'not_star_only';
+
+export type DirectorActionId =
+  | 'open_orrery_dossier'
+  | 'open_orrery_survey'
+  | 'open_orrery_astro'
+  | 'open_orrery_genesis'
+  | 'sidebar_dossier'
+  | 'sidebar_survey'
+  | 'sidebar_astro'
+  | 'sidebar_genesis'
+  | 'return_to_galaxy'
+  | 'return_to_galaxy_7s'
+  | 'flush_auto_snap_plates'
+  | 'yield_to_others';
+
+export type DirectorRuleScope = 'desktop' | 'stream' | 'both';
+
+export interface DirectorAutomationRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  trigger: DirectorTriggerId;
+  condition: DirectorConditionId;
+  action: DirectorActionId;
+  scope: DirectorRuleScope;
+  stopPropagation: boolean;
+}
+
+export type AutoSnapRuleMode = 'off' | 'first_discovery' | 'always';
+
+export interface AutoSnapPolicy {
+  enabled: boolean;
+  earthLikeWorlds: AutoSnapRuleMode;
+  terraformableWaterWorlds: AutoSnapRuleMode;
+  nonTerraWaterWorlds: AutoSnapRuleMode;
+  ammoniaWorlds: AutoSnapRuleMode;
+  terraformableRockyWorlds: AutoSnapRuleMode;
+  terraformableHmcWorlds: AutoSnapRuleMode;
+  doubleTerraformablePairs: AutoSnapRuleMode;
+  ringResourceBlueprints: AutoSnapRuleMode;
+  blackHoles: AutoSnapRuleMode;
+  neutronStars: AutoSnapRuleMode;
+  whiteDwarfs: AutoSnapRuleMode;
+  supergiantsAndExotics: AutoSnapRuleMode;
+  stellarClustersAndBinaries: AutoSnapRuleMode;
+  planetaryFreaks: AutoSnapRuleMode;
+  phenomenaCompactRelativistic: AutoSnapRuleMode;
+  phenomenaStellarBinary: AutoSnapRuleMode;
+  phenomenaPlanetaryExtreme: AutoSnapRuleMode;
+  phenomenaPlanetaryCommon: AutoSnapRuleMode;
+  personalRecords: AutoSnapRuleMode;
+  skipFarthestFromSolRecord: boolean;
+}
+
 export interface AppSettings {
   journalPath: string;
   theme: 'crimson' | 'amber' | 'cyan';
@@ -28,6 +101,10 @@ export interface AppSettings {
     showSnapshotShowcaseOnStream?: boolean;
     streamSnapshotShowcaseFullscreen?: boolean;
     showAstrophysicalInteractions?: boolean;
+    autoSnapWaitForPlanetDss?: boolean;
+    autoSnapPolicy?: AutoSnapPolicy | null;
+    automationRulesEnabled?: boolean;
+    automationRules?: DirectorAutomationRule[] | null;
   };
   audio: {
     muted: boolean;

@@ -954,4 +954,67 @@ public sealed class CartographyEngineTests : IDisposable
         Assert.Equal("Updated objective", refreshed.Notes);
         Assert.Null(refreshed.EndedAt);
     }
+
+    [Fact]
+    public async Task AppSettings_PersistsCustomDirectorAutomationRules()
+    {
+        using var db = new CartographyDatabase(_tempDbPath);
+        var settings = db.GetSettings();
+        Assert.True(settings.AutoDirector.AutomationRulesEnabled);
+        Assert.Null(settings.AutoDirector.AutomationRules);
+
+        settings.AutoDirector.AutomationRulesEnabled = true;
+        settings.AutoDirector.AutomationRules =
+        [
+            new DirectorAutomationRule
+            {
+                Id = "r1",
+                Name = "DSS Active -> Dossier",
+                Enabled = true,
+                Trigger = "dss_entered",
+                Condition = "always",
+                Action = "open_orrery_dossier",
+                Scope = "desktop",
+                StopPropagation = true
+            },
+            new DirectorAutomationRule
+            {
+                Id = "r2",
+                Name = "DSS Exited -> Survey",
+                Enabled = true,
+                Trigger = "dss_exited",
+                Condition = "has_survey_targets",
+                Action = "sidebar_survey",
+                Scope = "desktop",
+                StopPropagation = true
+            }
+        ];
+
+        settings.AutoDirector.AutoSnapWaitForPlanetDss = true;
+        settings.AutoDirector.AutoSnapPolicy = new AutoSnapPolicySettings
+        {
+            Enabled = true,
+            TerraformableWaterWorlds = "first_discovery",
+            DoubleTerraformablePairs = "always",
+            TerraformableHmcWorlds = "off",
+            PhenomenaPlanetaryCommon = "first_discovery",
+            SkipFarthestFromSolRecord = true
+        };
+
+        await db.SaveSettingsAsync(settings);
+
+        var reloaded = db.GetSettings();
+        Assert.True(reloaded.AutoDirector.AutoSnapWaitForPlanetDss);
+        Assert.NotNull(reloaded.AutoDirector.AutoSnapPolicy);
+        Assert.Equal("first_discovery", reloaded.AutoDirector.AutoSnapPolicy!.TerraformableWaterWorlds);
+        Assert.Equal("always", reloaded.AutoDirector.AutoSnapPolicy.DoubleTerraformablePairs);
+        Assert.Equal("first_discovery", reloaded.AutoDirector.AutoSnapPolicy.PhenomenaPlanetaryCommon);
+        Assert.True(reloaded.AutoDirector.AutomationRulesEnabled);
+        Assert.NotNull(reloaded.AutoDirector.AutomationRules);
+        Assert.Equal(2, reloaded.AutoDirector.AutomationRules!.Count);
+        Assert.Equal("dss_entered", reloaded.AutoDirector.AutomationRules[0].Trigger);
+        Assert.Equal("open_orrery_dossier", reloaded.AutoDirector.AutomationRules[0].Action);
+        Assert.Equal("has_survey_targets", reloaded.AutoDirector.AutomationRules[1].Condition);
+        Assert.Equal("sidebar_survey", reloaded.AutoDirector.AutomationRules[1].Action);
+    }
 }

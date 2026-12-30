@@ -36,12 +36,29 @@ import type { ManualExportPlateTrigger } from './components/SystemOrrery3D';
 import { applyServerGraphicsPrefs, detectHardwareInfo, getLiveFpsSnapshot, loadGraphicsPrefs, notifyViewportActivity, saveGraphicsPrefs, setViewportStreamMode, subscribeGraphicsPrefs, type AutoFpsState, type EffectiveFpsCap, type TargetFpsMode } from './utils/graphicsPrefs';
 import { getTextureCacheStats, type RenderTelemetryStats } from './utils/proceduralTextures';
 import {
+  evaluateDirectorRules,
+  resolveDirectorRules,
+  type DirectorEvalContext,
+  type DirectorExecutionTrace
+} from './utils/directorRuleEngine';
+import {
+  resolveAutoSnapPolicy,
+  shouldAutoSnapPersonalRecord
+} from './utils/autoSnapPolicy';
+import { planOptimalDssRoute } from './utils/dssRoutePlanner';
+import { classifyNotableBody } from './utils/nasaPlateRenderer';
+import { computeGenesisForecast } from './utils/genesisForecastEngine';
+import { detectAstrophysicalInteractions } from './utils/astrophysicsInteractions';
+import {
   formatCredits,
   getStarColor,
   type AppSettings,
   type ArchiveIntegrityReport,
   type CommanderSnapshot,
   type DatabaseStats,
+  type DirectorActionId,
+  type DirectorAutomationRule,
+  type DirectorTriggerId,
   type DiscordStatus,
   type EddnBlip,
   type EddnStatusSnapshot,
@@ -284,12 +301,21 @@ export function App() {
   };
   const honkedSystemsRef = useRef<Set<number>>(new Set());
   const scanCompleteSystemsRef = useRef<Set<number>>(new Set());
+  const autoSnappedBodiesRef = useRef<Set<string>>(new Set());
   const [scanCompleteTick, setScanCompleteTick] = useState<number>(0);
   const returnToGalaxyWhenQueueEmptyRef = useRef<boolean>(false);
   const pendingAutoSnapQueueRef = useRef<QueuedAutoSnap[]>([]);
   const postHonkSnapTimerRef = useRef<number | null>(null);
   const liveStatusRef = useRef<ShipTelemetryBundle['liveStatus'] | null>(null);
   liveStatusRef.current = shipTelemetry?.liveStatus ?? null;
+  const loadoutRef = useRef<ShipTelemetryBundle['loadout'] | null>(null);
+  loadoutRef.current = shipTelemetry?.loadout ?? null;
+  const [directorSidebarReq, setDirectorSidebarReq] = useState<{
+    tab: 'dossier' | 'survey' | 'astro' | 'genesis';
+    ruleName: string;
+    seq: number;
+  } | null>(null);
+  const [lastDirectorTrace, setLastDirectorTrace] = useState<DirectorExecutionTrace | null>(null);
   const [galaxyReturnSeconds, setGalaxyReturnSeconds] = useState<number | null>(null);
   const [simulatedStations, setSimulatedStations] = useState<{ systemAddress: number; stations: StationRecord[] } | null>(null);
   const simulatedStationsTimerRef = useRef<number | null>(null);
@@ -647,6 +673,386 @@ export function App() {
     }
   }, []);
 
+  // =========================================================================
+  // DIRECTOR AUTOMATION RULES ENGINE (Customizable WHEN -> IF -> THEN scripts)
+  // =========================================================================
+  const executeDirectorActionRef = useRef<
+    (
+      action: DirectorActionId,
+      opts: {
+        systemAddress?: number;
+        bodyId?: number | null;
+        bodyLabel?: string | null;
+        ruleId: string;
+        ruleName: string;
+        trigger: DirectorTriggerId;
+        isTest?: boolean;
+      }
+    ) => void
+  >(() => {});
+
+  executeDirectorActionRef.current = (action, opts) => {
+    setLastDirectorTrace({
+      timestampIso: new Date().toISOString(),
+      trigger: opts.trigger,
+      ruleId: opts.ruleId,
+      ruleName: opts.ruleName,
+      action,
+      bodyLabel: opts.bodyLabel ?? null,
+      isTest: opts.isTest
+    });
+
+    if (action === 'yield_to_others') return;
+
+    const ensureSystemOrrery = (focusBodyId?: number | null) => {
+      cancelGalaxyReturnCountdown();
+      setSystemSubView('orrery');
+      const addr = opts.systemAddress ?? selectedAddressRef.current;
+      if (addr && selectedDetailRef.current?.system.systemAddress !== addr) {
+        void selectSystemByAddress(addr, false, true, focusBodyId ?? undefined);
+      } else {
+        setMode('system');
+      }
+      if (focusBodyId !== null && focusBodyId !== undefined) {
+        setSelectedBodyId(focusBodyId);
+        setFocusBodyTrigger(prev => ({ bodyId: focusBodyId, seq: (prev?.seq ?? 0) + 1 }));
+      }
+    };
+
+    const switchSidebar = (tab: 'dossier' | 'survey' | 'astro' | 'genesis') => {
+      setDirectorSidebarReq(prev => ({
+        tab,
+        ruleName: opts.ruleName,
+        seq: (prev?.seq ?? 0) + 1
+      }));
+    };
+
+    switch (action) {
+      case 'open_orrery_dossier':
+        ensureSystemOrrery(opts.bodyId ?? null);
+        switchSidebar('dossier');
+        break;
+      case 'open_orrery_survey':
+        ensureSystemOrrery(null);
+        switchSidebar('survey');
+        break;
+      case 'open_orrery_astro':
+        ensureSystemOrrery(null);
+        switchSidebar('astro');
+        break;
+      case 'open_orrery_genesis':
+        ensureSystemOrrery(null);
+        switchSidebar('genesis');
+        break;
+      case 'sidebar_dossier':
+        if (opts.bodyId !== null && opts.bodyId !== undefined) {
+          setSelectedBodyId(opts.bodyId);
+        }
+        switchSidebar('dossier');
+        break;
+      case 'sidebar_survey':
+        switchSidebar('survey');
+        break;
+      case 'sidebar_astro':
+        switchSidebar('astro');
+        break;
+      case 'sidebar_genesis':
+        switchSidebar('genesis');
+        break;
+      case 'return_to_galaxy':
+        cancelGalaxyReturnCountdown();
+        setMode('galaxy');
+        break;
+      case 'return_to_galaxy_7s':
+        startGalaxyReturnCountdown(7);
+        break;
+      case 'flush_auto_snap_plates':
+        flushNextAutoSnapRef.current(opts.systemAddress ?? selectedAddressRef.current ?? undefined, 120, {
+          forceBypassDssWait: true
+        });
+        break;
+    }
+  };
+
+  // =========================================================================
+  // UNIFIED AUTO-SNAP QUEUE (Deduplicates per body & waits for planet DSS)
+  // =========================================================================
+  const hasPendingRecommendedPlanetDssRef = useRef<
+    (
+      systemAddress: number,
+      opts?: { justMappedBodyId?: number | null; serverUnmappedHighValue?: number }
+    ) => boolean
+  >(() => false);
+
+  hasPendingRecommendedPlanetDssRef.current = (systemAddress, opts = {}) => {
+    const curSettings = settingsRef.current;
+    if (curSettings?.autoDirector.autoSnapWaitForPlanetDss === false) return false;
+    if (typeof opts.serverUnmappedHighValue === 'number' && opts.serverUnmappedHighValue === 0) {
+      return false;
+    }
+    const det = selectedDetailRef.current;
+    if (det && det.system.systemAddress === systemAddress) {
+      const effectiveBodies =
+        opts.justMappedBodyId !== null && opts.justMappedBodyId !== undefined
+          ? det.bodies.map(b =>
+              b.bodyId === opts.justMappedBodyId ? { ...b, isMappedByCmdr: true } : b
+            )
+          : det.bodies;
+      // planOptimalDssRoute strictly checks recommended planets and ignores planetary rings
+      const plan = planOptimalDssRoute(effectiveBodies, null, loadoutRef.current ?? null, {
+        maxNonScoHaulLs: curSettings?.autoDirector.maxNonScoHaulLs ?? 50000,
+        minCreditsPerMinute: curSettings?.autoDirector.minDssCreditsPerMinute ?? 400000
+      });
+      return plan.recommended.length > 0;
+    }
+    return typeof opts.serverUnmappedHighValue === 'number' && opts.serverUnmappedHighValue > 0;
+  };
+
+  const flushNextAutoSnapRef = useRef<
+    (
+      targetAddr?: number,
+      delayMs?: number,
+      opts?: { forceBypassDssWait?: boolean; justMappedBodyId?: number | null; serverUnmappedHighValue?: number }
+    ) => void
+  >(() => {});
+
+  flushNextAutoSnapRef.current = (targetAddr, delayMs = 250, opts = {}) => {
+    if (urlForcesStreamMode) return;
+    if (postHonkSnapTimerRef.current) {
+      window.clearTimeout(postHonkSnapTimerRef.current);
+      postHonkSnapTimerRef.current = null;
+    }
+    const run = () => {
+      postHonkSnapTimerRef.current = null;
+      if (plateBusyRef.current) return;
+      const gf = liveStatusRef.current?.guiFocus;
+      if (gf === 9) return; // Never interrupt active FSS scanning!
+      if (gf === 10 && !opts.forceBypassDssWait) return; // Never interrupt active DSS probe mode!
+
+      const q = pendingAutoSnapQueueRef.current;
+      while (q.length > 0) {
+        const next = q[0];
+        if (targetAddr !== undefined && next.systemAddress !== targetAddr) {
+          q.shift();
+          continue;
+        }
+        if (
+          !honkedSystemsRef.current.has(next.systemAddress) ||
+          !scanCompleteSystemsRef.current.has(next.systemAddress)
+        ) {
+          return; // Wait until the system is honked AND FSS finishes!
+        }
+        if (
+          !opts.forceBypassDssWait &&
+          hasPendingRecommendedPlanetDssRef.current(next.systemAddress, opts)
+        ) {
+          return; // Hold plates cleanly until all recommended planets on the DSS route are mapped!
+        }
+
+        q.shift();
+        const snapKey = `${next.systemAddress}:${next.bodyId ?? 'sys'}`;
+        if (autoSnappedBodiesRef.current.has(snapKey)) {
+          continue;
+        }
+        autoSnappedBodiesRef.current.add(snapKey);
+
+        const shouldDip = !!next.dipFromGalaxy && modeRef.current === 'galaxy';
+        if (shouldDip) {
+          returnToGalaxyWhenQueueEmptyRef.current = true;
+          if (autoPlateReturnTimerRef.current) {
+            window.clearTimeout(autoPlateReturnTimerRef.current);
+            autoPlateReturnTimerRef.current = null;
+          }
+          selectedAddressRef.current = next.systemAddress;
+          setSystemSubView('orrery');
+          void selectSystemByAddress(next.systemAddress, false, true, next.bodyId ?? undefined);
+        }
+        if (shouldDip || (modeRef.current === 'system' && systemSubViewRef.current === 'orrery')) {
+          setAutoSnapshotTrigger(prev => ({
+            systemAddress: next.systemAddress,
+            bodyId: next.bodyId,
+            reasonHint: next.reasonHint,
+            recordBadge: next.recordBadge,
+            returnToGalaxyAfter: shouldDip || undefined,
+            seq: (prev?.seq ?? 0) + 1
+          }));
+          return;
+        }
+      }
+    };
+    if (delayMs > 0) {
+      postHonkSnapTimerRef.current = window.setTimeout(run, delayMs);
+    } else {
+      run();
+    }
+  };
+
+  const enqueueAutoSnapRef = useRef<(item: QueuedAutoSnap, settleDelayMs?: number) => void>(() => {});
+
+  enqueueAutoSnapRef.current = (item, settleDelayMs = 260) => {
+    if (urlForcesStreamMode) return;
+    if (!resolveAutoSnapPolicy(settingsRef.current?.autoDirector).enabled) return;
+    const snapKey = `${item.systemAddress}:${item.bodyId ?? 'sys'}`;
+    const q = pendingAutoSnapQueueRef.current;
+    // Deduplicate & merge by (systemAddress, bodyId): if a PersonalRecord arrives for a body
+    // already waiting in the queue, upgrade that single entry in place rather than snapping twice!
+    const existing = q.find(x => x.systemAddress === item.systemAddress && x.bodyId === item.bodyId);
+    if (existing) {
+      if (item.recordBadge) {
+        existing.recordBadge = item.recordBadge;
+      }
+      if (item.reasonHint) {
+        existing.reasonHint = item.reasonHint;
+      }
+      if (item.dipFromGalaxy) {
+        existing.dipFromGalaxy = true;
+      }
+    } else if (!autoSnappedBodiesRef.current.has(snapKey) && q.length < 64) {
+      q.push(item);
+    } else {
+      return;
+    }
+
+    if (
+      honkedSystemsRef.current.has(item.systemAddress) &&
+      scanCompleteSystemsRef.current.has(item.systemAddress) &&
+      liveStatusRef.current?.guiFocus !== 9 &&
+      liveStatusRef.current?.guiFocus !== 10 &&
+      !plateBusyRef.current
+    ) {
+      flushNextAutoSnapRef.current(item.systemAddress, settleDelayMs);
+    }
+  };
+
+  const runDirectorRulesRef = useRef<
+    (
+      trigger: DirectorTriggerId,
+      opts?: {
+        systemAddress?: number;
+        bodyId?: number | null;
+        bodyName?: string | null;
+        payload?: Record<string, any>;
+      }
+    ) => { matchedRules: DirectorAutomationRule[]; actions: DirectorActionId[]; yielded: boolean }
+  >(() => ({ matchedRules: [], actions: [], yielded: false }));
+
+  runDirectorRulesRef.current = (trigger, opts = {}) => {
+    const curSettings = settingsRef.current;
+    if (curSettings?.autoDirector.automationRulesEnabled === false) {
+      return { matchedRules: [], actions: [], yielded: false };
+    }
+
+    const rules = resolveDirectorRules(curSettings?.autoDirector);
+    const det = selectedDetailRef.current;
+    const p = opts.payload ?? {};
+
+    // Resolve target bodyId cleanly from event, Status.json BodyName, or currently selected body
+    let resolvedBodyId: number | null =
+      opts.bodyId !== undefined && opts.bodyId !== null
+        ? opts.bodyId
+        : typeof p.bodyId === 'number'
+          ? p.bodyId
+          : null;
+
+    if (resolvedBodyId === null && det) {
+      const lookupName = (opts.bodyName ?? liveStatusRef.current?.bodyName ?? '').trim().toLowerCase();
+      if (lookupName) {
+        const byName = det.bodies.find(
+          b =>
+            b.name.toLowerCase() === lookupName ||
+            (b.displayName ?? '').toLowerCase() === lookupName
+        );
+        if (byName) resolvedBodyId = byName.bodyId;
+      }
+    }
+    if (resolvedBodyId === null && trigger === 'dss_entered') {
+      resolvedBodyId = selectedBodyIdRef.current;
+    }
+
+    const targetBody =
+      det && resolvedBodyId !== null
+        ? det.bodies.find(b => b.bodyId === resolvedBodyId) ?? null
+        : null;
+
+    // Build live system evaluation context (same survey/ring/genesis/astro logic as the 4 sidebar tabs!)
+    let hasSurveyTargets = typeof p.unmappedHighValue === 'number' && p.unmappedHighValue > 0;
+    let hasAstroPhenomena = false;
+    let hasGenesisCandidates = false;
+    let isStarOnly = Boolean(p.isStarOnly);
+
+    if (det && (!opts.systemAddress || det.system.systemAddress === opts.systemAddress)) {
+      // If SAAScanComplete or DssModeExited just fired for resolvedBodyId, treat that body as mapped in our fresh check
+      const effectiveBodies =
+        (trigger === 'dss_scan_complete' || (trigger === 'dss_exited' && p.unmappedHighValue === 0)) &&
+        resolvedBodyId !== null
+          ? det.bodies.map(b =>
+              b.bodyId === resolvedBodyId ? { ...b, isMappedByCmdr: true } : b
+            )
+          : det.bodies;
+
+      const dssPlan = planOptimalDssRoute(effectiveBodies, null, loadoutRef.current ?? null, {
+        maxNonScoHaulLs: curSettings?.autoDirector.maxNonScoHaulLs ?? 50000,
+        minCreditsPerMinute: curSettings?.autoDirector.minDssCreditsPerMinute ?? 400000
+      });
+      const pendingRings = effectiveBodies.filter(b => {
+        if (b.category !== 'Planet') return false;
+        const tr = (b.rings ?? []).filter(r => !/\bbelt\b/i.test(r.name));
+        if (tr.length === 0 || tr.every(r => !!r.isMapped)) return false;
+        return classifyNotableBody(b, effectiveBodies).isNotable;
+      }).length;
+      const genesis = computeGenesisForecast({
+        systemName: det.system.displayName || det.system.name || 'UNKNOWN',
+        bodies: effectiveBodies,
+        bodyCount: det.system.bodyCount,
+        scannedBodyCount: det.system.scannedBodyCount,
+        isHonked: det.system.isHonked || det.system.bodyCount > 0 || det.system.allBodiesFound,
+        allBodiesFound: det.system.allBodiesFound || trigger === 'fss_all_bodies_found',
+        dataSource: 'local'
+      });
+      const actionableBoosters = genesis.confidenceBoosters.some(b => b.bodyId !== null);
+
+      hasSurveyTargets =
+        hasSurveyTargets ||
+        dssPlan.recommended.length > 0 ||
+        pendingRings > 0 ||
+        actionableBoosters;
+      hasGenesisCandidates = genesis.candidates.length > 0;
+      hasAstroPhenomena = detectAstrophysicalInteractions(effectiveBodies).length > 0;
+      if (!isStarOnly) {
+        isStarOnly =
+          (det.system.allBodiesFound || trigger === 'fss_all_bodies_found') &&
+          !effectiveBodies.some(b => b.category === 'Planet');
+      }
+    }
+
+    const targetIsHighValue =
+      Boolean(p.isHighValue) ||
+      Boolean(targetBody && (targetBody.isHighValue || !!targetBody.terraformState));
+
+    const ctx: DirectorEvalContext = {
+      isStreamMode: streamModeRef.current,
+      hasSurveyTargets,
+      hasAstroPhenomena,
+      hasGenesisCandidates,
+      targetIsHighValue,
+      isStarOnly
+    };
+
+    const result = evaluateDirectorRules(rules, trigger, ctx);
+    for (const rule of result.matchedRules) {
+      executeDirectorActionRef.current(rule.action, {
+        systemAddress: opts.systemAddress ?? det?.system.systemAddress,
+        bodyId: resolvedBodyId,
+        bodyLabel: targetBody?.displayName ?? opts.bodyName ?? null,
+        ruleId: rule.id,
+        ruleName: rule.name,
+        trigger
+      });
+    }
+
+    return result;
+  };
+
   // Bootstrap + SignalR connection
   useEffect(() => {
     void loadBootstrap();
@@ -786,6 +1192,7 @@ export function App() {
             postHonkSnapTimerRef.current = null;
           }
           pendingAutoSnapQueueRef.current = [];
+          autoSnappedBodiesRef.current.clear();
           returnToGalaxyWhenQueueEmptyRef.current = false;
           hyperspaceVectorActiveRef.current = false;
           setHyperspace(prev => ({ ...prev, visible: false }));
@@ -800,11 +1207,25 @@ export function App() {
             setFocusTrigger(prev => ({ x: jp.x, y: jp.y, z: jp.z, dist: 92, seq: (prev?.seq ?? 0) + 1 }));
           }
           void loadBootstrap();
+          if (ev.type === 'FSDJump' || ev.type === 'CarrierJump') {
+            runDirectorRulesRef.current('fsd_arrived', {
+              systemAddress: ev.systemAddress,
+              payload: ev.payload
+            });
+          }
         } else if (ev.type === 'SellExplorationData' || ev.type === 'MultiSellExplorationData') {
           void loadBootstrap();
           void api.getAtlas().then(setAtlas).catch(() => {});
         } else if (ev.type === 'Touchdown' || ev.type === 'ApproachBody' || ev.type === 'LaunchSRV' || ev.type === 'Disembark') {
           cancelGalaxyReturnCountdown();
+          if (ev.type === 'Touchdown' || ev.type === 'ApproachBody') {
+            runDirectorRulesRef.current('approach_or_touchdown', {
+              systemAddress: ev.systemAddress,
+              bodyId: ev.bodyId,
+              bodyName: ev.bodyName,
+              payload: ev.payload
+            });
+          }
         } else if (ev.type === 'Docked' || ev.type === 'ApproachSettlement' || ev.type === 'FleetCarrierDetected' || ev.type === 'StationSimulated') {
           cancelGalaxyReturnCountdown();
           const simList = ev.payload?.simulatedStations as StationRecord[] | undefined;
@@ -854,11 +1275,35 @@ export function App() {
           if (ev.systemAddress && ev.systemAddress === selectedAddressRef.current) {
             scheduleDetailRefresh(ev.systemAddress, true);
           }
+          if (ev.type === 'DssModeEntered') {
+            runDirectorRulesRef.current('dss_entered', {
+              systemAddress: ev.systemAddress,
+              bodyId: ev.bodyId,
+              bodyName: ev.bodyName ?? liveStatusRef.current?.bodyName ?? undefined,
+              payload: ev.payload
+            });
+          } else if (ev.type === 'FssModeEntered') {
+            runDirectorRulesRef.current('fss_entered', {
+              systemAddress: ev.systemAddress,
+              payload: ev.payload
+            });
+          } else if (ev.type === 'BodyTargetLocked') {
+            runDirectorRulesRef.current('body_target_locked', {
+              systemAddress: ev.systemAddress,
+              bodyId: ev.bodyId,
+              bodyName: ev.bodyName,
+              payload: ev.payload
+            });
+          }
         } else if (ev.type === 'FssModeExited') {
           if (ev.systemAddress && ev.systemAddress === selectedAddressRef.current) {
             scheduleDetailRefresh(ev.systemAddress, true);
           }
           scheduleSystemsRefresh();
+          runDirectorRulesRef.current('fss_exited', {
+            systemAddress: ev.systemAddress,
+            payload: ev.payload
+          });
           if (!urlForcesStreamMode && ev.systemAddress) {
             const addr = ev.systemAddress;
             scanCompleteSystemsRef.current.add(addr);
@@ -868,45 +1313,9 @@ export function App() {
               !plateBusyRef.current &&
               pendingAutoSnapQueueRef.current.some(x => x.systemAddress === addr)
             ) {
-              if (postHonkSnapTimerRef.current) {
-                window.clearTimeout(postHonkSnapTimerRef.current);
-                postHonkSnapTimerRef.current = null;
-              }
-              postHonkSnapTimerRef.current = window.setTimeout(() => {
-                postHonkSnapTimerRef.current = null;
-                if (plateBusyRef.current || liveStatusRef.current?.guiFocus === 9) return;
-                const q = pendingAutoSnapQueueRef.current;
-                while (q.length > 0) {
-                  const next = q[0];
-                  if (next.systemAddress !== addr) {
-                    q.shift();
-                    continue;
-                  }
-                  q.shift();
-                  const shouldDip = !!next.dipFromGalaxy && modeRef.current === 'galaxy';
-                  if (shouldDip) {
-                    returnToGalaxyWhenQueueEmptyRef.current = true;
-                    if (autoPlateReturnTimerRef.current) {
-                      window.clearTimeout(autoPlateReturnTimerRef.current);
-                      autoPlateReturnTimerRef.current = null;
-                    }
-                    selectedAddressRef.current = next.systemAddress;
-                    setSystemSubView('orrery');
-                    void selectSystemByAddress(next.systemAddress, false, true, next.bodyId ?? undefined);
-                  }
-                  if (shouldDip || (modeRef.current === 'system' && systemSubViewRef.current === 'orrery')) {
-                    setAutoSnapshotTrigger(prev => ({
-                      systemAddress: next.systemAddress,
-                      bodyId: next.bodyId,
-                      reasonHint: next.reasonHint,
-                      recordBadge: next.recordBadge,
-                      returnToGalaxyAfter: shouldDip || undefined,
-                      seq: (prev?.seq ?? 0) + 1
-                    }));
-                    return;
-                  }
-                }
-              }, 650);
+              flushNextAutoSnapRef.current(addr, 650, {
+                serverUnmappedHighValue: typeof ev.payload?.unmappedHighValue === 'number' ? ev.payload.unmappedHighValue : undefined
+              });
             }
           }
         } else if (ev.type === 'DssModeExited') {
@@ -914,7 +1323,32 @@ export function App() {
             scheduleDetailRefresh(ev.systemAddress, true);
           }
           scheduleSystemsRefresh();
-          if (curSettings?.autoDirector.autoSwitchOnFssMode !== false) {
+          const dssExitEval = runDirectorRulesRef.current('dss_exited', {
+            systemAddress: ev.systemAddress,
+            bodyId: ev.bodyId,
+            bodyName: ev.bodyName ?? liveStatusRef.current?.bodyName ?? undefined,
+            payload: ev.payload
+          });
+          if (!urlForcesStreamMode && ev.systemAddress) {
+            const p = ev.payload ?? {};
+            const unmappedHv = typeof p.unmappedHighValue === 'number' ? p.unmappedHighValue : undefined;
+            if (!hasPendingRecommendedPlanetDssRef.current(ev.systemAddress, {
+              justMappedBodyId: ev.bodyId,
+              serverUnmappedHighValue: unmappedHv
+            })) {
+              setScanCompleteTick(t => t + 1);
+              if (pendingAutoSnapQueueRef.current.some(x => x.systemAddress === ev.systemAddress)) {
+                flushNextAutoSnapRef.current(ev.systemAddress, 650, {
+                  justMappedBodyId: ev.bodyId,
+                  serverUnmappedHighValue: unmappedHv
+                });
+              }
+            }
+          }
+          if (
+            dssExitEval.actions.length === 0 &&
+            curSettings?.autoDirector.autoSwitchOnFssMode !== false
+          ) {
             const p = ev.payload ?? {};
             if ((p.unmappedHighValue ?? 0) === 0 && modeRef.current === 'system') {
               startGalaxyReturnCountdown(7);
@@ -926,85 +1360,13 @@ export function App() {
           }
           scheduleSystemsRefresh();
         } else if (ev.type === 'Scan' || ev.type === 'SAAScanComplete' || ev.type === 'FSSDiscoveryScan' || ev.type === 'FSSAllBodiesFound' || ev.type === 'NotablePhenomena' || ev.type === 'NotablePhenomenon') {
-          const flushNextAutoSnap = (targetAddr?: number, delayMs = 250) => {
-            if (urlForcesStreamMode) return;
-            if (postHonkSnapTimerRef.current) {
-              window.clearTimeout(postHonkSnapTimerRef.current);
-              postHonkSnapTimerRef.current = null;
-            }
-            const run = () => {
-              postHonkSnapTimerRef.current = null;
-              if (plateBusyRef.current) return;
-              if (liveStatusRef.current?.guiFocus === 9) return; // Never interrupt active FSS scanning!
-              const q = pendingAutoSnapQueueRef.current;
-              while (q.length > 0) {
-                const next = q[0];
-                if (targetAddr !== undefined && next.systemAddress !== targetAddr) {
-                  q.shift();
-                  continue;
-                }
-                if (!honkedSystemsRef.current.has(next.systemAddress) || !scanCompleteSystemsRef.current.has(next.systemAddress)) {
-                  return; // Strictly wait until the system is honked AND scanning finishes!
-                }
-                q.shift();
-                const shouldDip = !!next.dipFromGalaxy && modeRef.current === 'galaxy';
-                if (shouldDip) {
-                  returnToGalaxyWhenQueueEmptyRef.current = true;
-                  if (autoPlateReturnTimerRef.current) {
-                    window.clearTimeout(autoPlateReturnTimerRef.current);
-                    autoPlateReturnTimerRef.current = null;
-                  }
-                  selectedAddressRef.current = next.systemAddress;
-                  setSystemSubView('orrery');
-                  void selectSystemByAddress(next.systemAddress, false, true, next.bodyId ?? undefined);
-                }
-                if (shouldDip || (modeRef.current === 'system' && systemSubViewRef.current === 'orrery')) {
-                  setAutoSnapshotTrigger(prev => ({
-                    systemAddress: next.systemAddress,
-                    bodyId: next.bodyId,
-                    reasonHint: next.reasonHint,
-                    recordBadge: next.recordBadge,
-                    returnToGalaxyAfter: shouldDip || undefined,
-                    seq: (prev?.seq ?? 0) + 1
-                  }));
-                  return;
-                }
-              }
-            };
-            if (delayMs > 0) {
-              postHonkSnapTimerRef.current = window.setTimeout(run, delayMs);
-            } else {
-              run();
-            }
-          };
-
-          const enqueueAutoSnap = (item: QueuedAutoSnap, settleDelayMs = 260) => {
-            if (urlForcesStreamMode) return;
-            const q = pendingAutoSnapQueueRef.current;
-            const exists = q.some(
-              x =>
-                x.systemAddress === item.systemAddress &&
-                x.bodyId === item.bodyId &&
-                x.recordBadge?.key === item.recordBadge?.key
-            );
-            if (!exists && q.length < 64) {
-              q.push(item);
-            }
-            if (
-              honkedSystemsRef.current.has(item.systemAddress) &&
-              scanCompleteSystemsRef.current.has(item.systemAddress) &&
-              liveStatusRef.current?.guiFocus !== 9 &&
-              !plateBusyRef.current
-            ) {
-              flushNextAutoSnap(item.systemAddress, settleDelayMs);
-            }
-          };
-
           // Honk & Scan-Completion Gate:
           // - FSSDiscoveryScan marks system honked; ONLY marks scan-complete immediately if star-only (0 planets to FSS)!
-          // - FSSAllBodiesFound marks honked + scan-complete and kicks off the queued post-scan snap procedure!
-          // - Non-arrival Scan marks honked (queued silently until FSS finishes, or drains immediately if already post-scan!).
+          // - FSSAllBodiesFound marks honked + scan-complete and flushes queued snaps (unless held for planet DSS!).
+          // - SAAScanComplete flushes held snaps once the last recommended planet on the DSS route is mapped (rings ignored!).
+          // - Non-arrival Scan marks honked (queued silently until FSS & planet DSS finish).
           if (ev.systemAddress) {
+            const unmappedHv = typeof ev.payload?.unmappedHighValue === 'number' ? ev.payload.unmappedHighValue : undefined;
             if (ev.type === 'FSSDiscoveryScan') {
               honkedSystemsRef.current.add(ev.systemAddress);
               if (ev.payload?.isStarOnly) {
@@ -1012,7 +1374,7 @@ export function App() {
                 setScanCompleteTick(t => t + 1);
                 if (pendingAutoSnapQueueRef.current.some(x => x.systemAddress === ev.systemAddress)) {
                   // Give honked companion stars & barycenters ~1.8s to land so close exotic binaries upgrade cleanly!
-                  flushNextAutoSnap(ev.systemAddress, 1800);
+                  flushNextAutoSnapRef.current(ev.systemAddress, 1800);
                 }
               }
             } else if (ev.type === 'FSSAllBodiesFound') {
@@ -1020,7 +1382,22 @@ export function App() {
               scanCompleteSystemsRef.current.add(ev.systemAddress);
               setScanCompleteTick(t => t + 1);
               if (pendingAutoSnapQueueRef.current.some(x => x.systemAddress === ev.systemAddress)) {
-                flushNextAutoSnap(ev.systemAddress, 650);
+                flushNextAutoSnapRef.current(ev.systemAddress, 650, { serverUnmappedHighValue: unmappedHv });
+              }
+            } else if (ev.type === 'SAAScanComplete') {
+              honkedSystemsRef.current.add(ev.systemAddress);
+              if (!hasPendingRecommendedPlanetDssRef.current(ev.systemAddress, {
+                justMappedBodyId: ev.bodyId,
+                serverUnmappedHighValue: unmappedHv
+              })) {
+                setScanCompleteTick(t => t + 1);
+                if (pendingAutoSnapQueueRef.current.some(x => x.systemAddress === ev.systemAddress)) {
+                  // 850ms settle lets any PersonalRecord emitted from this DSS payout merge before snapping!
+                  flushNextAutoSnapRef.current(ev.systemAddress, 850, {
+                    justMappedBodyId: ev.bodyId,
+                    serverUnmappedHighValue: unmappedHv
+                  });
+                }
               }
             } else if (ev.type === 'Scan' && !ev.payload?.isArrivalAutoScanStar) {
               honkedSystemsRef.current.add(ev.systemAddress);
@@ -1054,7 +1431,7 @@ export function App() {
               !ev.payload?.isArrivalAutoScanStar &&
               !ev.payload?.isDuplicateScan
             ) {
-              enqueueAutoSnap({
+              enqueueAutoSnapRef.current({
                 systemAddress: ev.systemAddress,
                 bodyId: ev.bodyId
               });
@@ -1084,7 +1461,7 @@ export function App() {
               /^(W|C|D)/i.test(st) ||
               /giant/i.test(st);
             if (isExoticArrivalStar) {
-              enqueueAutoSnap(
+              enqueueAutoSnapRef.current(
                 {
                   systemAddress: ev.systemAddress,
                   bodyId: ev.bodyId,
@@ -1097,8 +1474,21 @@ export function App() {
           scheduleSystemsRefresh();
 
           // Once all bodies are discovered OR the last valuable DSS target is mapped (0 remaining),
-          // count down 7 seconds and smoothly return to Galaxy View — EXCEPT if the just-mapped
-          // planet still has unscanned planetary rings (gives CMDR time to probe the ring for hotspots!).
+          // run Director Automation Rules first, then fall back to the 7-second Galaxy return countdown
+          // (EXCEPT if the just-mapped planet still has unscanned planetary rings!).
+          if (ev.type === 'FSSAllBodiesFound') {
+            runDirectorRulesRef.current('fss_all_bodies_found', {
+              systemAddress: ev.systemAddress,
+              payload: ev.payload
+            });
+          } else if (ev.type === 'SAAScanComplete') {
+            runDirectorRulesRef.current('dss_scan_complete', {
+              systemAddress: ev.systemAddress,
+              bodyId: ev.bodyId,
+              bodyName: ev.bodyName,
+              payload: ev.payload
+            });
+          }
           if ((ev.type === 'FSSAllBodiesFound' || ev.type === 'SAAScanComplete') && curSettings?.autoDirector.autoSwitchOnFssMode !== false) {
             const p = ev.payload ?? {};
             const mappedBody =
@@ -1118,8 +1508,12 @@ export function App() {
           ev.systemAddress
         ) {
           const recKey = typeof ev.payload?.recordKey === 'string' ? ev.payload.recordKey : '';
-          // Skip `farthest_sol` from auto-snapshots so pushing outbound doesn't spam a plate every jump!
-          if (recKey !== 'farthest_sol') {
+          const recPolicy = resolveAutoSnapPolicy(curSettings?.autoDirector);
+          const recBody =
+            ev.bodyId !== undefined && ev.bodyId !== null
+              ? selectedDetailRef.current?.bodies.find(b => b.bodyId === ev.bodyId) ?? null
+              : null;
+          if (shouldAutoSnapPersonalRecord(recKey, recBody, recPolicy)) {
             const recTitle = typeof ev.payload?.recordTitle === 'string' ? ev.payload.recordTitle : (ev.title || 'PERSONAL RECORD');
             const recValue = typeof ev.payload?.recordValue === 'string' ? ev.payload.recordValue : (ev.subtitle || '');
             const isSystemWideRec = recKey === 'richest_system' || recKey === 'most_bodies' || recKey === 'most_stars';
@@ -1130,39 +1524,7 @@ export function App() {
               recordBadge: recKey ? { key: recKey, title: recTitle, value: recValue } : undefined,
               dipFromGalaxy: !isSystemWideRec
             };
-            const q = pendingAutoSnapQueueRef.current;
-            if (!q.some(x => x.systemAddress === recItem.systemAddress && x.bodyId === recItem.bodyId && x.recordBadge?.key === recItem.recordBadge?.key) && q.length < 64) {
-              q.push(recItem);
-            }
-            if (
-              honkedSystemsRef.current.has(ev.systemAddress) &&
-              scanCompleteSystemsRef.current.has(ev.systemAddress) &&
-              liveStatusRef.current?.guiFocus !== 9 &&
-              !plateBusyRef.current
-            ) {
-              const next = q.shift()!;
-              const dipFromGalaxy = !!next.dipFromGalaxy && modeRef.current === 'galaxy';
-              if (dipFromGalaxy) {
-                returnToGalaxyWhenQueueEmptyRef.current = true;
-                if (autoPlateReturnTimerRef.current) {
-                  window.clearTimeout(autoPlateReturnTimerRef.current);
-                  autoPlateReturnTimerRef.current = null;
-                }
-                selectedAddressRef.current = next.systemAddress;
-                setSystemSubView('orrery');
-                void selectSystemByAddress(next.systemAddress, false, true, next.bodyId ?? undefined);
-              }
-              if (dipFromGalaxy || systemSubViewRef.current === 'orrery') {
-                setAutoSnapshotTrigger(prev => ({
-                  systemAddress: next.systemAddress,
-                  bodyId: next.bodyId,
-                  reasonHint: next.reasonHint,
-                  recordBadge: next.recordBadge,
-                  returnToGalaxyAfter: dipFromGalaxy || undefined,
-                  seq: (prev?.seq ?? 0) + 1
-                }));
-              }
-            }
+            enqueueAutoSnapRef.current(recItem, 450);
           }
         } else if (ev.type === 'SnapshotCaptured') {
           const p = ev.payload ?? {};
@@ -3255,11 +3617,13 @@ export function App() {
           loadout={shipTelemetry?.loadout ?? null}
           shipName={commander?.shipName ?? null}
           commanderName={commander?.commanderName ?? null}
-          allowAutoSnapshots={!urlForcesStreamMode}
+          allowAutoSnapshots={!urlForcesStreamMode && resolveAutoSnapPolicy(settings?.autoDirector).enabled}
+          autoSnapPolicy={resolveAutoSnapPolicy(settings?.autoDirector)}
           scanCompleteForSnaps={
             scanCompleteTick >= 0 &&
             (selectedDetail.system.allBodiesFound ||
-              scanCompleteSystemsRef.current.has(selectedDetail.system.systemAddress))
+              scanCompleteSystemsRef.current.has(selectedDetail.system.systemAddress)) &&
+            !hasPendingRecommendedPlanetDssRef.current(selectedDetail.system.systemAddress)
           }
           autoSnapshotTrigger={autoSnapshotTrigger}
           exportPlateTrigger={manualExportPlateTrigger}
@@ -3272,33 +3636,13 @@ export function App() {
             }
             if (!urlForcesStreamMode && pendingAutoSnapQueueRef.current.length > 0) {
               window.setTimeout(() => {
-                if (plateBusyRef.current || liveStatusRef.current?.guiFocus === 9) return;
-                const q = pendingAutoSnapQueueRef.current;
-                while (q.length > 0) {
-                  const next = q[0];
-                  if (selectedAddressRef.current !== null && next.systemAddress !== selectedAddressRef.current) {
-                    q.shift();
-                    continue;
-                  }
-                  if (
-                    !honkedSystemsRef.current.has(next.systemAddress) ||
-                    !scanCompleteSystemsRef.current.has(next.systemAddress)
-                  ) {
-                    return;
-                  }
-                  q.shift();
-                  setAutoSnapshotTrigger(prev => ({
-                    systemAddress: next.systemAddress,
-                    bodyId: next.bodyId,
-                    reasonHint: next.reasonHint,
-                    recordBadge: next.recordBadge,
-                    returnToGalaxyAfter: next.dipFromGalaxy && modeRef.current === 'galaxy' ? true : undefined,
-                    seq: (prev?.seq ?? 0) + 1
-                  }));
-                  return;
-                }
-                // If all remaining queued items were for stale systems, check deferred Galaxy return
-                if (returnToGalaxyWhenQueueEmptyRef.current && !plateBusyRef.current) {
+                flushNextAutoSnapRef.current(selectedAddressRef.current ?? undefined, 0);
+                // If queue is now empty and we dipped from Galaxy, smoothly return
+                if (
+                  pendingAutoSnapQueueRef.current.length === 0 &&
+                  returnToGalaxyWhenQueueEmptyRef.current &&
+                  !plateBusyRef.current
+                ) {
                   returnToGalaxyWhenQueueEmptyRef.current = false;
                   if (autoPlateReturnTimerRef.current) window.clearTimeout(autoPlateReturnTimerRef.current);
                   autoPlateReturnTimerRef.current = window.setTimeout(() => {
@@ -3349,6 +3693,7 @@ export function App() {
           edsmChecking={edsmChecking}
           orreryControlTrigger={orreryControlTrigger}
           focusBodyTrigger={focusBodyTrigger}
+          directorSidebarReq={directorSidebarReq}
           takeoverActive={twitchTakeoverActive}
           schematicModeReq={schematicModeReq}
           onSetSubView={setSystemSubView}
@@ -3872,6 +4217,26 @@ export function App() {
               durationMs: 1150
             }))
           }
+          lastDirectorTrace={lastDirectorTrace}
+          onTestDirectorRule={rule => {
+            const det = selectedDetailRef.current;
+            const fallbackBody =
+              selectedBodyIdRef.current ??
+              det?.bodies.find(b => b.category === 'Planet')?.bodyId ??
+              det?.bodies[0]?.bodyId ??
+              null;
+            executeDirectorActionRef.current(
+              rule.action,
+              {
+                systemAddress: det?.system.systemAddress ?? commander?.currentSystemAddress ?? undefined,
+                bodyId: fallbackBody,
+                ruleId: rule.id,
+                ruleName: rule.name,
+                trigger: rule.trigger,
+                isTest: true
+              }
+            );
+          }}
         />
       )}
     </div>

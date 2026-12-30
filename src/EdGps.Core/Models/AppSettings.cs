@@ -59,6 +59,57 @@ public sealed class AutoDirectorSettings
     public bool StreamSnapshotShowcaseFullscreen { get; set; } = true;
     /// <summary>Render first-principles synthetic astrophysical close-binary &amp; photoevaporation effects in the 3D Orrery.</summary>
     public bool ShowAstrophysicalInteractions { get; set; } = true;
+    /// <summary>Hold post-FSS Telemetry Plate auto-snaps until all recommended worlds on the DSS route are mapped (rings ignored).</summary>
+    public bool AutoSnapWaitForPlanetDss { get; set; } = true;
+    /// <summary>Per-category Auto-Snap filter policy (null uses Balanced Explorer defaults).</summary>
+    public AutoSnapPolicySettings? AutoSnapPolicy { get; set; }
+    /// <summary>Enable user-customizable IF/WHEN/THEN Director Automation Rules.</summary>
+    public bool AutomationRulesEnabled { get; set; } = true;
+    /// <summary>Ordered priority list of Director Automation Rules (null uses built-in defaults).</summary>
+    public List<DirectorAutomationRule>? AutomationRules { get; set; }
+}
+
+public sealed class AutoSnapPolicySettings
+{
+    public bool Enabled { get; set; } = true;
+    /// <summary>off | first_discovery | always</summary>
+    public string EarthLikeWorlds { get; set; } = "always";
+    public string TerraformableWaterWorlds { get; set; } = "always";
+    public string NonTerraWaterWorlds { get; set; } = "off";
+    public string AmmoniaWorlds { get; set; } = "always";
+    public string TerraformableRockyWorlds { get; set; } = "always";
+    public string TerraformableHmcWorlds { get; set; } = "off";
+    public string DoubleTerraformablePairs { get; set; } = "always";
+    public string RingResourceBlueprints { get; set; } = "always";
+    public string BlackHoles { get; set; } = "always";
+    public string NeutronStars { get; set; } = "always";
+    public string WhiteDwarfs { get; set; } = "always";
+    public string SupergiantsAndExotics { get; set; } = "always";
+    public string StellarClustersAndBinaries { get; set; } = "always";
+    public string PlanetaryFreaks { get; set; } = "always";
+    public string PhenomenaCompactRelativistic { get; set; } = "always";
+    public string PhenomenaStellarBinary { get; set; } = "always";
+    public string PhenomenaPlanetaryExtreme { get; set; } = "always";
+    public string PhenomenaPlanetaryCommon { get; set; } = "off";
+    public string PersonalRecords { get; set; } = "always";
+    public bool SkipFarthestFromSolRecord { get; set; } = true;
+}
+
+public sealed class DirectorAutomationRule
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public bool Enabled { get; set; } = true;
+    /// <summary>dss_entered | dss_exited | dss_scan_complete | fss_entered | fss_exited | fss_all_bodies_found | body_target_locked | approach_or_touchdown | fsd_arrived</summary>
+    public string Trigger { get; set; } = "dss_entered";
+    /// <summary>always | has_survey_targets | no_survey_targets | has_astro_phenomena | has_genesis_candidates | target_is_high_value | not_star_only</summary>
+    public string Condition { get; set; } = "always";
+    /// <summary>open_orrery_dossier | open_orrery_survey | open_orrery_astro | open_orrery_genesis | sidebar_dossier | sidebar_survey | sidebar_astro | sidebar_genesis | return_to_galaxy | return_to_galaxy_7s | yield_to_others</summary>
+    public string Action { get; set; } = "open_orrery_dossier";
+    /// <summary>desktop | stream | both</summary>
+    public string Scope { get; set; } = "desktop";
+    /// <summary>If true, stops evaluating lower-priority rules on the same trigger once matched.</summary>
+    public bool StopPropagation { get; set; } = true;
 }
 
 public sealed class AudioSettings

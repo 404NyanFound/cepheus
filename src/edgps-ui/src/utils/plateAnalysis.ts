@@ -98,7 +98,9 @@ export function classifyNotableBody(
   const hasTrueRing = (b.rings ?? []).some(r => !/\bbelt\b/i.test(r.name));
 
   // Count child moons orbiting this planet (direct children + moon-pair barycenter children)
+  // AND detect ultra-rare Double-Terraformable Planet + Terraformable Moon pairs!
   let moonCount = 0;
+  const terraChildMoons: BodyRecord[] = [];
   if (isPlanet && allBodies && allBodies.length > 0) {
     const childBaryIds = new Set<number>();
     for (const x of allBodies) {
@@ -110,10 +112,14 @@ export function classifyNotableBody(
       if (x.category === 'Planet' && x.bodyId !== b.bodyId) {
         if (x.parentBodyId === b.bodyId || (x.parentBodyId !== null && x.parentBodyId !== undefined && childBaryIds.has(x.parentBodyId))) {
           moonCount++;
+          const xSub = (x.subType ?? '').toLowerCase();
+          const xTerra = xSub.includes('earthlike') || (!!x.terraformState && x.terraformState.toLowerCase() !== 'not terraformable');
+          if (xTerra) terraChildMoons.push(x);
         }
       }
     }
   }
+  const hasDoubleTerraPair = isPlanet && (isTerra || subLower.includes('earthlike')) && terraChildMoons.length > 0;
   const recKey = recordBadge?.key ?? '';
   const moonRecordHint = recKey === 'most_moons' || (!!reasonHint && /moon/i.test(reasonHint));
 
@@ -502,6 +508,28 @@ export function classifyNotableBody(
       }
     }
 
+    // Ultra-rare Double-Terraformable Planet + Terraformable Moon pair!
+    const hostIsTerraOrElw =
+      !!hostPlanet &&
+      ((hostPlanet.subType ?? '').toLowerCase().includes('earthlike') ||
+        (!!hostPlanet.terraformState && hostPlanet.terraformState.toLowerCase() !== 'not terraformable'));
+    if (hasDoubleTerraPair) {
+      notable = true;
+      freak = true;
+      const moonList = terraChildMoons.map(m => m.displaySuffix || m.displayName).join(', ');
+      tags.unshift('👑 DOUBLE TERRAFORMABLE PAIR');
+      reasons.unshift(
+        `ULTRA-RARE — Terraformable ${sub} orbited by terraformable moon ${moonList} (~1 in 3,000–6,000 systems)!`
+      );
+    } else if (isMoon && hostIsTerraOrElw && (isTerra || isElw)) {
+      notable = true;
+      freak = true;
+      tags.unshift('👑 TERRAFORMABLE MOON OF TERRA');
+      reasons.unshift(
+        `ULTRA-RARE — Terraformable ${b.landable ? 'landable ' : ''}${sub} orbiting terraformable parent ${hostPlanet!.displaySuffix || hostPlanet!.displayName}!`
+      );
+    }
+
     // Rich moon-system showcase: >= 8 moons for gas giants, >= 4 moons for terrestrial worlds
     const moonTriggerMin = isGasGiant ? 8 : 4;
     if (moonCount >= moonTriggerMin || (moonRecordHint && moonCount >= 2)) {
@@ -532,11 +560,13 @@ export function classifyNotableBody(
       ? 'system_wide'
       : isOrbitRecord
         ? 'orbit_showcase'
-        : hasMappedTrueRing && !(moonCount >= 4 || (moonRecordHint && moonCount >= 1))
-          ? 'ring_survey'
-          : isPlanet && (moonCount >= 4 || (moonRecordHint && moonCount >= 1))
-            ? 'moon_system'
-            : 'portrait';
+        : hasDoubleTerraPair
+          ? 'moon_system'
+          : hasMappedTrueRing && !(moonCount >= 4 || (moonRecordHint && moonCount >= 1))
+            ? 'ring_survey'
+            : isPlanet && (moonCount >= 4 || (moonRecordHint && moonCount >= 1))
+              ? 'moon_system'
+              : 'portrait';
   const frameMode = forceFrameMode ?? defaultFrameMode;
 
   if (frameMode === 'system_wide' && !recordBadge) {

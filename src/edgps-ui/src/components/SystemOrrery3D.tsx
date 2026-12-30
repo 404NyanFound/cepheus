@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Camera, ChevronDown, ChevronUp, Pause, Play } from 'lucide-react';
 import { api } from '../api';
-import { formatCredits, getPlanetColor, getStarColor, type BodyRecord, type LiveShipStatus, type ShipLoadoutSnapshot, type StationRecord } from '../types';
+import { formatCredits, getPlanetColor, getStarColor, type AutoSnapPolicy, type BodyRecord, type LiveShipStatus, type ShipLoadoutSnapshot, type StationRecord } from '../types';
 import {
   getCached4KPlanetTextures,
   getCachedBasePlanetTextures,
@@ -62,6 +62,16 @@ import {
 import { buildAstrophysicalInteractionRig } from '../utils/astrophysicsEffects3D';
 import { createPlanetaryAuroraMaterial, createShepherdResonanceWaveMaterial } from '../utils/astrophysicsShaders3D';
 import { HdrOpticalBloomPipeline } from '../utils/hdrOpticalBloom';
+import {
+  DEFAULT_AUTO_SNAP_POLICY,
+  evaluateBodyAutoSnapPolicy,
+  getTerraformableChildMoons,
+  isBodyTerraformableOrElw,
+  passesSnapMode,
+  shouldAutoSnapClusterOrPair,
+  shouldAutoSnapPhenomenon,
+  shouldAutoSnapRingBlueprint
+} from '../utils/autoSnapPolicy';
 import { computeGenesisForecast, type GenesisForecastResult } from '../utils/genesisForecastEngine';
 import type { FutureEpochProjection } from '../utils/genesisFutureEpoch';
 import {
@@ -134,6 +144,7 @@ interface SystemOrrery3DProps {
   focusBodyTrigger?: { bodyId: number; seq: number } | null;
   takeoverActive?: boolean;
   allowAutoSnapshots?: boolean;
+  autoSnapPolicy?: AutoSnapPolicy;
   autoSnapshotTrigger?: { systemAddress?: number; bodyId: number | null; reasonHint?: string; recordBadge?: PersonalRecordBadge; returnToGalaxyAfter?: boolean; seq: number } | null;
   exportPlateTrigger?: ManualExportPlateTrigger | null;
   onPlateBusyChange?: (busy: boolean) => void;
@@ -352,6 +363,7 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
   focusBodyTrigger = null,
   takeoverActive = false,
   allowAutoSnapshots = false,
+  autoSnapPolicy = DEFAULT_AUTO_SNAP_POLICY,
   autoSnapshotTrigger = null,
   exportPlateTrigger = null,
   onPlateBusyChange,
@@ -1963,9 +1975,28 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
 
     const resolvedBodyId = targetBody.bodyId;
     const analysis = classifyNotableBody(targetBody, allCurBodies, effReasonHint, recordBadge, effForcedFrameMode);
-    if (isAuto && !analysis.isNotable && !recordBadge && effBundleBarycenterId === undefined) {
-      onAutoPlateCompleteRef.current?.(Boolean(returnToGalaxyAfter));
-      return;
+    if (isAuto) {
+      if (!autoSnapPolicy.enabled) {
+        onAutoPlateCompleteRef.current?.(Boolean(returnToGalaxyAfter));
+        return;
+      }
+      const isPhenOrRingPreApproved =
+        (!!effReasonHint && effReasonHint.startsWith('PHENOMENON:')) ||
+        effForcedFrameMode === 'ring_survey';
+      if (!isPhenOrRingPreApproved) {
+        const polCheck = evaluateBodyAutoSnapPolicy(targetBody, allCurBodies, autoSnapPolicy, {
+          reasonHint: effReasonHint,
+          recordBadgeKey: recordBadge?.key
+        });
+        if (!polCheck.allowed) {
+          onAutoPlateCompleteRef.current?.(Boolean(returnToGalaxyAfter));
+          return;
+        }
+        if (!analysis.isNotable && !polCheck.forcedByPolicy && !recordBadge && effBundleBarycenterId === undefined) {
+          onAutoPlateCompleteRef.current?.(Boolean(returnToGalaxyAfter));
+          return;
+        }
+      }
     }
 
     const dedupKey = recordBadge
@@ -2425,14 +2456,25 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
     [bodies]
   );
   useEffect(() => {
-    const scanReady =
-      allBodiesFound ||
-      (!fssActive && (scanCompleteForSnaps || (bodyCount > 0 && scannedBodyCount >= bodyCount)));
-    if (!allowAutoSnapshots || !atlasReady || !isHonked || !scanReady || bodiesRef.current.length < 2) return;
+    const scanReady = scanCompleteForSnaps && !fssActive && !saaActive;
+    if (!allowAutoSnapshots || !autoSnapPolicy.enabled || !atlasReady || !isHonked || !scanReady || bodiesRef.current.length < 2) return;
     const curBodies = bodiesRef.current;
-    const clusters = detectCloseStellarClusters(curBodies).filter(c => c.autoTrigger);
-    const autoPhenomena = detectAstrophysicalInteractions(curBodies).filter(p => p.autoSnap);
-    const remSys = detectExoticRemnantSystem(curBodies);
+    const clusters = detectCloseStellarClusters(curBodies).filter(
+      c => c.autoTrigger && shouldAutoSnapClusterOrPair(c.stars, autoSnapPolicy)
+    );
+    const autoPhenomena = detectAstrophysicalInteractions(curBodies).filter(p =>
+      shouldAutoSnapPhenomenon(
+        p.kind,
+        p.autoSnap,
+        p.kind === 'atmospheric_escape' ? p.secondaryBody : p.primaryBody,
+        autoSnapPolicy
+      )
+    );
+    const rawRemSys = detectExoticRemnantSystem(curBodies);
+    const remSys =
+      rawRemSys && shouldAutoSnapClusterOrPair(curBodies.filter(b => b.category === 'Star'), autoSnapPolicy)
+        ? rawRemSys
+        : null;
     const isPhenSnapped = (ph: AstrophysicalInteraction) => {
       const leadId = ph.kind === 'atmospheric_escape' ? ph.secondaryId : ph.primaryId;
       const pKey = `${systemAddress}:phen:${ph.id}`;
@@ -2471,8 +2513,19 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
 
     const timer = window.setTimeout(() => {
       const latestBodies = bodiesRef.current;
-      const latestPhen = detectAstrophysicalInteractions(latestBodies).filter(p => p.autoSnap);
-      const latestSpots = groupPhenomenaBySpot(detectAstrophysicalInteractions(latestBodies)).filter(g => g.autoSnap);
+      const latestAllPhen = detectAstrophysicalInteractions(latestBodies);
+      const latestPhen = latestAllPhen.filter(p =>
+        shouldAutoSnapPhenomenon(
+          p.kind,
+          p.autoSnap,
+          p.kind === 'atmospheric_escape' ? p.secondaryBody : p.primaryBody,
+          autoSnapPolicy
+        )
+      );
+      const allowedPhenIds = new Set(latestPhen.map(p => p.id));
+      const latestSpots = groupPhenomenaBySpot(latestAllPhen).filter(g =>
+        g.items.some(item => allowedPhenIds.has(item.id))
+      );
       if (needsPhenomenonSnap) {
         for (const spot of latestSpots) {
           if (spot.items.some(item => isPhenSnapped(item))) continue;
@@ -2541,7 +2594,7 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
       }
     }, 1800);
     return () => window.clearTimeout(timer);
-  }, [starClusterSig, systemAddress, isHonked, allBodiesFound, fssActive, scanCompleteForSnaps, bodyCount, scannedBodyCount, allowAutoSnapshots, atlasReady]);
+  }, [starClusterSig, systemAddress, isHonked, allBodiesFound, fssActive, saaActive, scanCompleteForSnaps, bodyCount, scannedBodyCount, allowAutoSnapshots, autoSnapPolicy, atlasReady]);
 
   // Watch for DSS Ring Scans completing on notable ringed worlds:
   // - When ALL true rings on a notable world are mapped -> immediately fire Option B Ring Resource Blueprint!
@@ -2576,7 +2629,7 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
 
       const wasPending = pr.bodyIds.has(b.bodyId);
       const isNotableWorld = wasPending || classifyNotableBody(b, bodies).isNotable;
-      if (!isNotableWorld) continue;
+      if (!isNotableWorld || !shouldAutoSnapRingBlueprint(b, autoSnapPolicy)) continue;
 
       if (mappedCount >= trueRings.length) {
         // Every true ring on this notable world is now DSS-scanned -> fire Option B Ring Resource Blueprint!
@@ -2603,14 +2656,14 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
         pr.partialTimers.set(bid, timerId);
       }
     }
-  }, [bodies, systemAddress, allowAutoSnapshots, atlasReady]);
+  }, [bodies, systemAddress, allowAutoSnapshots, autoSnapPolicy, atlasReady]);
 
-  // Post-FSS Bundled Snapshot Sweep (runs once FSS hits 100% completion):
+  // Post-FSS Bundled Snapshot Sweep (runs once FSS hits 100% completion AND planet DSS wait clears):
   // 1) Bundles 2+ notable sibling worlds around a shared non-star Barycenter into ONE 1:1 binary-pair plate!
   // 2) Captures complete 1:1 Moon-System plates (>=8 moons on giants, >=4 on terrestrials) now that ALL moons are scanned!
   // 3) Drains deferred system-wide & most_moons record plates sequentially, 1 at a time!
   useEffect(() => {
-    if (!allowAutoSnapshots || !atlasReady || !allBodiesFound || bodies.length === 0) return;
+    if (!allowAutoSnapshots || !autoSnapPolicy.enabled || !atlasReady || !allBodiesFound || !scanCompleteForSnaps || bodies.length === 0) return;
     const alreadyEvaluatedSys =
       postFssEvaluatedSysRef.current === systemAddress || persistentPostFssEvaluatedSystems.has(systemAddress);
     if (alreadyEvaluatedSys && pendingPostFssRef.current.records.size === 0 && pendingPostFssRef.current.barycenterCandidates.size === 0) {
@@ -2665,7 +2718,7 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
     }
 
     for (const [baryId, notableSibs] of baryGroups.entries()) {
-      if (notableSibs.length >= 2) {
+      if (notableSibs.length >= 2 && shouldAutoSnapClusterOrPair(notableSibs, autoSnapPolicy)) {
         // Mark all individual siblings as covered so they aren't double-snapped!
         for (const sib of notableSibs) {
           autoSnappedKeysRef.current.add(`${systemAddress}:${sib.bodyId}`);
@@ -2697,7 +2750,11 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
             (x.parentBodyId === p.bodyId || (x.parentBodyId !== null && x.parentBodyId !== undefined && childBaryIds.has(x.parentBodyId)))
         ).length;
         const isGiant = (p.subType ?? '').toLowerCase().includes('gas giant') || (p.subType ?? '').toLowerCase().includes('water giant');
-        if (mCount >= (isGiant ? 8 : 4)) {
+        const isDoubleTerraPair =
+          isBodyTerraformableOrElw(p) &&
+          getTerraformableChildMoons(p, bodies).length > 0 &&
+          passesSnapMode(autoSnapPolicy.doubleTerraformablePairs, p);
+        if (isDoubleTerraPair || (mCount >= (isGiant ? 8 : 4) && passesSnapMode(autoSnapPolicy.planetaryFreaks, p))) {
           jobs.push({ bodyId: p.bodyId, forcedFrameMode: 'moon_system' });
         }
       }
@@ -2706,7 +2763,12 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
     // 2.5) Crown-Tier Multi-Exotic Star Systems (2+ Black Holes / Neutrons / White Dwarfs / WR / Supergiants / O / Carbon / Herbig!)
     if (isFirstFullSweep) {
       // Also fire 1:1 Giant Star Scale Lineup if any companion star in the system is >= 15 R☉ and wasn't snapped on arrival!
-      if (!autoSnappedKeysRef.current.has(`${systemAddress}:giant_lineup`) && bodies.some(isGiantStarForLineup)) {
+      const giantStar = bodies.find(isGiantStarForLineup);
+      if (
+        giantStar &&
+        !autoSnappedKeysRef.current.has(`${systemAddress}:giant_lineup`) &&
+        passesSnapMode(autoSnapPolicy.supergiantsAndExotics, giantStar)
+      ) {
         window.setTimeout(() => captureGiantStarLineupPlate(true), 800);
       }
 
@@ -2853,7 +2915,7 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
         );
       }
     }, 620);
-  }, [allBodiesFound, systemAddress, bodies, allowAutoSnapshots, atlasReady]);
+  }, [allBodiesFound, scanCompleteForSnaps, systemAddress, bodies, allowAutoSnapshots, autoSnapPolicy, atlasReady]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -11307,32 +11369,57 @@ export const SystemOrrery3D: React.FC<SystemOrrery3DProps> = ({
                           <span className="text-[9px] px-1 rounded bg-cyan-500/20 text-cyan-300 shrink-0">OPT B</span>
                         </button>
                       )}
-                      {selValid && selMoonCount >= 2 && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPlateMenuOpen(false);
-                              startPlateCapture(selValid.bodyId, false, undefined, undefined, undefined, undefined, 'moon_system', 'log', undefined, plateDest);
-                            }}
-                            className="w-full text-left px-2 py-1.5 rounded hover:bg-sky-500/20 text-zinc-200 flex items-center justify-between gap-2 cursor-pointer"
-                          >
-                            <span className="truncate font-bold">Moon System ({selMoonCount} moons)</span>
-                            <span className="text-[9px] px-1 rounded bg-white/10 text-zinc-300 shrink-0">LOG</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPlateMenuOpen(false);
-                              startPlateCapture(selValid.bodyId, false, undefined, undefined, undefined, undefined, 'moon_system', 'true_1to1', undefined, plateDest);
-                            }}
-                            className="w-full text-left px-2 py-1.5 rounded hover:bg-sky-500/20 text-sky-200 flex items-center justify-between gap-2 cursor-pointer"
-                          >
-                            <span className="truncate font-bold">Moon System ({selMoonCount} moons)</span>
-                            <span className="text-[9px] px-1 rounded bg-sky-500/20 text-sky-300 shrink-0">1:1</span>
-                          </button>
-                        </>
-                      )}
+                      {selValid && selMoonCount >= 1 && (() => {
+                        const terraMoons = isBodyTerraformableOrElw(selValid)
+                          ? getTerraformableChildMoons(selValid, bodies)
+                          : [];
+                        const isDoubleTerra = terraMoons.length > 0;
+                        const labelText = isDoubleTerra
+                          ? `👑 Double-Terra Pair (${selValid.displaySuffix || selValid.displayName} + ${terraMoons.map(m => m.displaySuffix || m.displayName).join(', ')})`
+                          : `Moon System (${selMoonCount} ${selMoonCount === 1 ? 'moon' : 'moons'})`;
+                        return (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPlateMenuOpen(false);
+                                startPlateCapture(selValid.bodyId, false, undefined, undefined, undefined, undefined, 'moon_system', 'log', undefined, plateDest);
+                              }}
+                              className={`w-full text-left px-2 py-1.5 rounded flex items-center justify-between gap-2 cursor-pointer ${
+                                isDoubleTerra
+                                  ? 'hover:bg-amber-500/20 text-amber-200'
+                                  : 'hover:bg-sky-500/20 text-zinc-200'
+                              }`}
+                            >
+                              <span className="truncate font-bold">{labelText}</span>
+                              <span className="text-[9px] px-1 rounded bg-white/10 text-zinc-300 shrink-0">LOG</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPlateMenuOpen(false);
+                                startPlateCapture(selValid.bodyId, false, undefined, undefined, undefined, undefined, 'moon_system', 'true_1to1', undefined, plateDest);
+                              }}
+                              className={`w-full text-left px-2 py-1.5 rounded flex items-center justify-between gap-2 cursor-pointer ${
+                                isDoubleTerra
+                                  ? 'hover:bg-amber-500/20 text-amber-200'
+                                  : 'hover:bg-sky-500/20 text-sky-200'
+                              }`}
+                            >
+                              <span className="truncate font-bold">{labelText}</span>
+                              <span
+                                className={`text-[9px] px-1 rounded shrink-0 ${
+                                  isDoubleTerra
+                                    ? 'bg-amber-500/20 text-amber-300'
+                                    : 'bg-sky-500/20 text-sky-300'
+                                }`}
+                              >
+                                1:1
+                              </span>
+                            </button>
+                          </>
+                        );
+                      })()}
                       <button
                         type="button"
                         onClick={() => {

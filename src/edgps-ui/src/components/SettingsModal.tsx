@@ -18,6 +18,10 @@ import {
 import { api } from '../api';
 import { audioEngine } from '../audio/AudioEngine';
 import { CepheusLogo } from './CepheusLogo';
+import { AutoSnapFilterEditor } from './AutoSnapFilterEditor';
+import { DirectorRulesEditor } from './DirectorRulesEditor';
+import { AUTO_SNAP_CATEGORIES, resolveAutoSnapPolicy } from '../utils/autoSnapPolicy';
+import { resolveDirectorRules, type DirectorExecutionTrace } from '../utils/directorRuleEngine';
 import { generateSampleTestPlate, type SamplePlatePreset } from '../utils/nasaPlateRenderer';
 import {
   detectHardwareInfo,
@@ -30,7 +34,7 @@ import {
   type PlateOutputRes
 } from '../utils/graphicsPrefs';
 import { clearHeroTextureCache, getTextureCacheStats } from '../utils/proceduralTextures';
-import type { AppSettings, ArchiveIntegrityReport, DatabaseStats, DiscordStatus, EddnStatusSnapshot, EdsmAnchorRecord, EdsmBulkUplinkProgress, EdsmRateLimitSnapshot, ImportProgress, TwitchStatus } from '../types';
+import type { AppSettings, ArchiveIntegrityReport, DatabaseStats, DirectorAutomationRule, DiscordStatus, EddnStatusSnapshot, EdsmAnchorRecord, EdsmBulkUplinkProgress, EdsmRateLimitSnapshot, ImportProgress, TwitchStatus } from '../types';
 
 interface SettingsModalProps {
   serverUrl: string;
@@ -52,6 +56,8 @@ interface SettingsModalProps {
   onRefreshBootstrap: () => Promise<void>;
   onReplayBootSplash: () => void;
   onTestStinger?: () => void;
+  lastDirectorTrace?: DirectorExecutionTrace | null;
+  onTestDirectorRule?: (rule: DirectorAutomationRule) => void;
 }
 
 const AUDIO_EVENTS: { key: string; label: string; group: string }[] = [
@@ -111,9 +117,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSave,
   onRefreshBootstrap,
   onReplayBootSplash,
-  onTestStinger
+  onTestStinger,
+  lastDirectorTrace = null,
+  onTestDirectorRule
 }) => {
   const [tab, setTab] = useState<'general' | 'graphics' | 'archive' | 'director' | 'audio' | 'edsm' | 'eddn' | 'discord' | 'twitch'>(initialTab);
+  const [directorSubTab, setDirectorSubTab] = useState<'rules' | 'autosnap' | 'camera'>('rules');
   const [gfx, setGfx] = useState<GraphicsPrefs>(() => loadGraphicsPrefs());
   const [spotCheckZoom, setSpotCheckZoom] = useState<boolean>(() => {
     try {
@@ -357,7 +366,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             { id: 'general', label: 'GENERAL', icon: Sliders, dot: null as string | null },
             { id: 'graphics', label: 'GRAPHICS', icon: Cpu, dot: gfx.heroTextureRes === '4k' ? '#38bdf8' : null },
             { id: 'archive', label: 'ARCHIVE', icon: HardDrive, dot: null },
-            { id: 'director', label: 'DIRECTOR & OBS', icon: Tv, dot: null },
+            { id: 'director', label: 'DIRECTOR & OBS', icon: Tv, dot: (draft.autoDirector.automationRulesEnabled ?? true) ? '#38bdf8' : null },
             { id: 'audio', label: 'AUDIO', icon: Volume2, dot: null },
             { id: 'edsm', label: 'EDSM', icon: Globe, dot: edsmBulkProgress.isRunning ? '#f59e0b' : hasEdsmApiKey ? '#34d399' : null },
             { id: 'eddn', label: 'EDDN', icon: Radio, dot: eddnStatus.listenerConnected ? '#22d3ee' : null },
@@ -907,6 +916,86 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {tab === 'director' && (
             <>
+              {/* Dedicated Director Sub-Tab Selector: Automation Scripts vs Auto-Snap Filter vs Camera/Route/OBS */}
+              <div className="flex flex-wrap items-center gap-2 pb-2 border-b" style={{ borderColor: 'var(--t-border-subtle)' }}>
+                {[
+                  {
+                    id: 'rules',
+                    label: `AUTOMATION SCRIPTS (${resolveDirectorRules(draft.autoDirector).filter(r => r.enabled).length} ACTIVE)`
+                  },
+                  {
+                    id: 'autosnap',
+                    label: (() => {
+                      const pol = resolveAutoSnapPolicy(draft.autoDirector);
+                      const cnt = AUTO_SNAP_CATEGORIES.filter(c => pol[c.key] !== 'off').length;
+                      return `AUTO-SNAP FILTER (${pol.enabled ? `${cnt} ON` : 'OFF'})`;
+                    })()
+                  },
+                  {
+                    id: 'camera',
+                    label: 'CAMERA, DSS ROUTE & OBS'
+                  }
+                ].map(sub => {
+                  const active = directorSubTab === sub.id;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => setDirectorSubTab(sub.id as 'rules' | 'autosnap' | 'camera')}
+                      className="px-3 py-1.5 rounded font-bold cursor-pointer border transition"
+                      style={{
+                        borderColor: active ? 'var(--t-accent)' : 'var(--t-border-subtle)',
+                        background: active ? 'var(--t-accent-soft)' : 'rgba(255,255,255,0.03)',
+                        color: active ? '#fff' : 'var(--t-muted)'
+                      }}
+                    >
+                      {sub.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {directorSubTab === 'autosnap' && (
+                <AutoSnapFilterEditor
+                  policy={resolveAutoSnapPolicy(draft.autoDirector)}
+                  onChangePolicy={nextPolicy =>
+                    setDraft({
+                      ...draft,
+                      autoDirector: { ...draft.autoDirector, autoSnapPolicy: nextPolicy }
+                    })
+                  }
+                />
+              )}
+
+              {directorSubTab === 'rules' && (
+                <DirectorRulesEditor
+                  enabled={draft.autoDirector.automationRulesEnabled ?? true}
+                  rules={resolveDirectorRules(draft.autoDirector)}
+                  lastTrace={lastDirectorTrace}
+                  onToggleEnabled={v =>
+                    setDraft({
+                      ...draft,
+                      autoDirector: { ...draft.autoDirector, automationRulesEnabled: v }
+                    })
+                  }
+                  onChangeRules={nextRules =>
+                    setDraft({
+                      ...draft,
+                      autoDirector: { ...draft.autoDirector, automationRules: nextRules }
+                    })
+                  }
+                  onTestRule={
+                    onTestDirectorRule
+                      ? rule => {
+                          onTestDirectorRule(rule);
+                        }
+                      : undefined
+                  }
+                />
+              )}
+
+              {directorSubTab === 'camera' && (
+              <>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <ToggleRow
                   label="Auto-Zoom on FSD Jump"
@@ -957,6 +1046,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   desc="Draws numbered ① → ② → ③ optimal visit order from your ship's current position after FSS"
                   checked={draft.autoDirector.showSuggestedDssRoute ?? true}
                   onChange={v => setDraft({ ...draft, autoDirector: { ...draft.autoDirector, showSuggestedDssRoute: v } })}
+                />
+                <ToggleRow
+                  label="Wait for Planet DSS Before Auto-Snapping Plates"
+                  desc="Holds post-FSS Telemetry Plate captures until all recommended worlds on the DSS route are mapped (ignores rings) — avoids mid-survey camera interruptions and merges post-DSS Personal Record badges onto a single plate"
+                  checked={draft.autoDirector.autoSnapWaitForPlanetDss ?? true}
+                  onChange={v => setDraft({ ...draft, autoDirector: { ...draft.autoDirector, autoSnapWaitForPlanetDss: v } })}
                 />
                 <ToggleRow
                   label="Synthetic Astrophysics: Close-Binary &amp; Tidal Phenomena"
@@ -1370,6 +1465,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   ))}
                 </div>
               </div>
+              </>
+              )}
             </>
           )}
 
