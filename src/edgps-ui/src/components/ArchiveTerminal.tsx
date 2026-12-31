@@ -631,7 +631,10 @@ export const ArchiveTerminal: React.FC<ArchiveTerminalProps> = ({
     [autoEdsmFallback]
   );
 
+  const loadReqSeqRef = useRef(0);
+
   const loadLocalSystemByAddress = useCallback(async (address: number, preferredBodyId?: number | null) => {
+    const reqId = ++loadReqSeqRef.current;
     setLoadingSystem(true);
     setLoadingMessage('CONSTRUCTING 3D ORBITAL SIMULATION...');
     setErrorMsg(null);
@@ -639,10 +642,13 @@ export const ArchiveTerminal: React.FC<ArchiveTerminalProps> = ({
     setEdsmRecoveryNote(null);
     try {
       const det = await api.getSystemDetail(address);
+      if (reqId !== loadReqSeqRef.current) return;
       const dist = computeDistFromShip(det.system.x, det.system.y, det.system.z);
       await applyLocalWithAutoEdsmFallback(det, dist, preferredBodyId);
+      if (reqId !== loadReqSeqRef.current) return;
       setStage('results');
     } catch (err) {
+      if (reqId !== loadReqSeqRef.current) return;
       const fallbackSys = systems.find(s => s.systemAddress === address);
       setActiveDetail(null);
       setActiveDataSource('local');
@@ -655,12 +661,15 @@ export const ArchiveTerminal: React.FC<ArchiveTerminalProps> = ({
       });
       setStage('results');
     } finally {
-      setLoadingSystem(false);
-      setLoadingMessage('CONSTRUCTING 3D ORBITAL SIMULATION...');
+      if (reqId === loadReqSeqRef.current) {
+        setLoadingSystem(false);
+        setLoadingMessage('CONSTRUCTING 3D ORBITAL SIMULATION...');
+      }
     }
   }, [computeDistFromShip, systems, applyLocalWithAutoEdsmFallback]);
 
   const loadLocalSystemForSimulation = useCallback(async (hit: ArchiveSystemHit) => {
+    const reqId = ++loadReqSeqRef.current;
     setLoadingSystem(true);
     setLoadingMessage('CONSTRUCTING 3D ORBITAL SIMULATION...');
     setErrorMsg(null);
@@ -668,8 +677,10 @@ export const ArchiveTerminal: React.FC<ArchiveTerminalProps> = ({
     setEdsmRecoveryNote(null);
     try {
       const det = await api.getSystemDetail(hit.system.systemAddress);
+      if (reqId !== loadReqSeqRef.current) return;
       await applyLocalWithAutoEdsmFallback(det, hit.distanceFromShip, hit.matchingBodies[0]?.bodyId ?? null);
     } catch (err) {
+      if (reqId !== loadReqSeqRef.current) return;
       setActiveDetail(null);
       setFailedTx({
         systemName: hit.system.displayName,
@@ -679,8 +690,10 @@ export const ArchiveTerminal: React.FC<ArchiveTerminalProps> = ({
         edsmTried: false
       });
     } finally {
-      setLoadingSystem(false);
-      setLoadingMessage('CONSTRUCTING 3D ORBITAL SIMULATION...');
+      if (reqId === loadReqSeqRef.current) {
+        setLoadingSystem(false);
+        setLoadingMessage('CONSTRUCTING 3D ORBITAL SIMULATION...');
+      }
     }
   }, [applyLocalWithAutoEdsmFallback]);
 
@@ -715,6 +728,7 @@ export const ArchiveTerminal: React.FC<ArchiveTerminalProps> = ({
       setErrorMsg('Enter a system name (e.g., Sol, Colonia, Sagittarius A*) to look up.');
       return;
     }
+    const reqId = ++loadReqSeqRef.current;
     setLoading(true);
     setLoadingSystem(true);
     setErrorMsg(null);
@@ -724,6 +738,7 @@ export const ArchiveTerminal: React.FC<ArchiveTerminalProps> = ({
     }
     try {
       const res = await api.lookupArchiveSystem(clean, forceEdsm);
+      if (reqId !== loadReqSeqRef.current) return;
       if (!res.found || !res.detail) {
         if (isRecoveryAttempt && activeDetail) {
           // Keep showing the partial/empty local record, but flag that EDSM recovery ALSO came back empty!
@@ -809,6 +824,7 @@ export const ArchiveTerminal: React.FC<ArchiveTerminalProps> = ({
       setSelectedBodyId(bestBody);
       setStage('results');
     } catch (err) {
+      if (reqId !== loadReqSeqRef.current) return;
       const msg = err instanceof Error ? err.message : 'Subspace link error.';
       if (isRecoveryAttempt && activeDetail) {
         setEdsmRecoveryNote(`EDSM subspace recovery interrupted: ${msg}`);
@@ -826,9 +842,11 @@ export const ArchiveTerminal: React.FC<ArchiveTerminalProps> = ({
         setStage('results');
       }
     } finally {
-      setLoading(false);
-      setLoadingSystem(false);
-      setLoadingMessage('CONSTRUCTING 3D ORBITAL SIMULATION...');
+      if (reqId === loadReqSeqRef.current) {
+        setLoading(false);
+        setLoadingSystem(false);
+        setLoadingMessage('CONSTRUCTING 3D ORBITAL SIMULATION...');
+      }
     }
   }, [activeDetail, applyLocalWithAutoEdsmFallback]);
 

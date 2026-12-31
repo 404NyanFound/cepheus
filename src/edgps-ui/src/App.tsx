@@ -1855,19 +1855,24 @@ export function App() {
             setMode('atlas');
           }
         } else if (cmd.action === 'ArchiveLookup' && (cmd.systemName || cmd.systemAddress)) {
-          setMode('archive');
           if (cmd.parameter === 'local' && cmd.systemAddress) {
+            setArchiveLookupReq(null);
             setArchiveLocalReq(prev => ({
               systemAddress: cmd.systemAddress!,
               bodyId: cmd.bodyId,
               seq: (prev?.seq ?? 0) + 1
             }));
+            setMode('archive');
           } else if (cmd.systemName) {
+            setArchiveLocalReq(null);
             setArchiveLookupReq(prev => ({
               systemName: cmd.systemName!,
               forceEdsm: cmd.parameter === 'edsm',
               seq: (prev?.seq ?? 0) + 1
             }));
+            setMode('archive');
+          } else {
+            setMode('archive');
           }
         } else if (cmd.action === 'CameraBookmark' && cmd.parameter) {
           setMode('galaxy');
@@ -2152,15 +2157,30 @@ export function App() {
     }
   };
 
+  const openArchiveLocalSystem = useCallback((systemAddress: number, bodyId?: number) => {
+    setArchiveLookupReq(null);
+    setArchiveLocalReq(prev => ({
+      systemAddress,
+      bodyId,
+      seq: (prev?.seq ?? 0) + 1
+    }));
+    setMode('archive');
+  }, []);
+
+  const openArchiveRemoteLookup = useCallback((systemName: string, forceEdsm = false) => {
+    setArchiveLocalReq(null);
+    setArchiveLookupReq(prev => ({
+      systemName,
+      forceEdsm,
+      seq: (prev?.seq ?? 0) + 1
+    }));
+    setMode('archive');
+  }, []);
+
   const handleJumpToRecord = (rec: GalacticRecordEntry) => {
     const isCur = commander?.currentSystemAddress === rec.systemAddress;
     if (!isCur && rec.bodyId !== null) {
-      setArchiveLocalReq(prev => ({
-        systemAddress: rec.systemAddress,
-        bodyId: rec.bodyId ?? undefined,
-        seq: (prev?.seq ?? 0) + 1
-      }));
-      setMode('archive');
+      openArchiveLocalSystem(rec.systemAddress, rec.bodyId ?? undefined);
       return;
     }
     void selectSystemByAddress(rec.systemAddress, true, rec.bodyId !== null, rec.bodyId ?? undefined);
@@ -2493,7 +2513,11 @@ export function App() {
                 SYSTEM
               </button>
               <button
-                onClick={() => setMode('archive')}
+                onClick={() => {
+                  setArchiveLocalReq(null);
+                  setArchiveLookupReq(null);
+                  setMode('archive');
+                }}
                 className="px-2.5 py-1 rounded font-bold cursor-pointer transition"
                 style={{ background: mode === 'archive' ? 'var(--t-accent)' : 'transparent', color: mode === 'archive' ? '#fff' : 'var(--t-muted)' }}
                 title="Cartographic Archive Query Terminal & External EDSM Simulator"
@@ -3005,6 +3029,17 @@ export function App() {
           }}
           onSelectSpanshStar={star => {
             if (settings) audioEngine.playUiClick(settings.audio);
+            const starNameL = star.name.trim().toLowerCase();
+            const localMatch = systemsRef.current.find(
+              s =>
+                (star.systemAddress && s.systemAddress === star.systemAddress) ||
+                s.name.trim().toLowerCase() === starNameL
+            );
+            if (localMatch) {
+              setSelectedSpanshStar(null);
+              void selectSystemByAddress(localMatch.systemAddress, true, false);
+              return;
+            }
             setSelectedDetail(null);
             setSelectedAddress(null);
             setSelectedSpanshStar(star);
@@ -3460,12 +3495,7 @@ export function App() {
                   <button
                     onClick={() => {
                       const targetName = selectedSpanshStar.name;
-                      setArchiveLookupReq(prev => ({
-                        systemName: targetName,
-                        forceEdsm: true,
-                        seq: (prev?.seq ?? 0) + 1
-                      }));
-                      setMode('archive');
+                      openArchiveRemoteLookup(targetName, false);
                     }}
                     className="w-full py-2 rounded font-bold tracking-[0.14em] cursor-pointer bg-teal-600/25 hover:bg-teal-600/35 border border-teal-400/55 text-teal-200 transition flex items-center justify-center gap-2"
                   >
@@ -3493,12 +3523,7 @@ export function App() {
                   onOpenSystemMap={bodyId => {
                     const isCur = selectedDetail.system.systemAddress === commander?.currentSystemAddress;
                     if (!isCur) {
-                      setArchiveLocalReq(prev => ({
-                        systemAddress: selectedDetail.system.systemAddress,
-                        bodyId,
-                        seq: (prev?.seq ?? 0) + 1
-                      }));
-                      setMode('archive');
+                      openArchiveLocalSystem(selectedDetail.system.systemAddress, bodyId);
                     } else {
                       if (bodyId !== undefined) setSelectedBodyId(bodyId);
                       setMode('system');
@@ -3539,12 +3564,7 @@ export function App() {
                   </div>
                   <button
                     onClick={() => {
-                      setArchiveLookupReq(prev => ({
-                        systemName: selectedWaypoint.starSystem,
-                        forceEdsm: true,
-                        seq: (prev?.seq ?? 0) + 1
-                      }));
-                      setMode('archive');
+                      openArchiveRemoteLookup(selectedWaypoint.starSystem, false);
                     }}
                     className="w-full py-2 rounded font-bold tracking-[0.14em] cursor-pointer bg-sky-600/25 hover:bg-sky-600/35 border border-sky-400/50 text-sky-200 transition flex items-center justify-center gap-2"
                   >
@@ -3918,12 +3938,7 @@ export function App() {
             if (sn.systemAddress && sn.systemAddress === commander?.currentSystemAddress) {
               void selectSystemByAddress(sn.systemAddress, false, true, sn.bodyId ?? undefined);
             } else if (sn.systemAddress) {
-              setArchiveLocalReq(prev => ({
-                systemAddress: sn.systemAddress,
-                bodyId: sn.bodyId ?? undefined,
-                seq: (prev?.seq ?? 0) + 1
-              }));
-              setMode('archive');
+              openArchiveLocalSystem(sn.systemAddress, sn.bodyId ?? undefined);
             }
           }}
           onExportSnapshotFull={sn => {
@@ -3942,12 +3957,7 @@ export function App() {
               setSystemSubView('orrery');
               void selectSystemByAddress(sn.systemAddress, false, true, sn.bodyId ?? undefined);
             } else {
-              setArchiveLocalReq(prev => ({
-                systemAddress: sn.systemAddress,
-                bodyId: sn.bodyId ?? undefined,
-                seq: (prev?.seq ?? 0) + 1
-              }));
-              setMode('archive');
+              openArchiveLocalSystem(sn.systemAddress, sn.bodyId ?? undefined);
             }
           }}
           onRepostSnapshotFullToDiscord={sn => {
@@ -3966,12 +3976,7 @@ export function App() {
               setSystemSubView('orrery');
               void selectSystemByAddress(sn.systemAddress, false, true, sn.bodyId ?? undefined);
             } else {
-              setArchiveLocalReq(prev => ({
-                systemAddress: sn.systemAddress,
-                bodyId: sn.bodyId ?? undefined,
-                seq: (prev?.seq ?? 0) + 1
-              }));
-              setMode('archive');
+              openArchiveLocalSystem(sn.systemAddress, sn.bodyId ?? undefined);
             }
           }}
           onReplayExpedition={exp => {
@@ -3984,12 +3989,7 @@ export function App() {
             setReplayActive(true);
           }}
           onInspectSystemName={sysName => {
-            setArchiveLookupReq(prev => ({
-              systemName: sysName,
-              forceEdsm: false,
-              seq: (prev?.seq ?? 0) + 1
-            }));
-            setMode('archive');
+            openArchiveRemoteLookup(sysName, false);
           }}
           onRefreshAtlas={async () => {
             const fresh = await api.getAtlas();
