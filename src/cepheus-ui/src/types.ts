@@ -531,7 +531,7 @@ export interface ArchiveQueryResponse {
 
 export interface ArchiveSystemLookupResponse {
   found: boolean;
-  dataSource: 'local' | 'spansh' | 'edsm';
+  dataSource: 'local' | 'spansh' | 'edsm' | 'nasa';
   failureKind?: 'not_found' | 'comms_error' | 'rate_limited' | 'disabled' | null;
   message?: string | null;
   detail?: StarSystemDetail | null;

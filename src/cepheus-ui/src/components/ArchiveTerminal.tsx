@@ -437,7 +437,7 @@ export const ArchiveTerminal: React.FC<ArchiveTerminalProps> = ({
 
   // Active workspace data
   const [queryResponse, setQueryResponse] = useState<ArchiveQueryResponse | null>(null);
-  const [activeDataSource, setActiveDataSource] = useState<'local' | 'spansh' | 'edsm' | 'hybrid'>('local');
+  const [activeDataSource, setActiveDataSource] = useState<'local' | 'spansh' | 'edsm' | 'hybrid' | 'nasa'>('local');
   const [activeFromCache, setActiveFromCache] = useState(false);
   const [phaseEstimated, setPhaseEstimated] = useState(false);
   const [activeDetail, setActiveDetail] = useState<StarSystemDetail | null>(null);
@@ -722,6 +722,64 @@ export const ArchiveTerminal: React.FC<ArchiveTerminalProps> = ({
     }
   }, [query, loadLocalSystemForSimulation]);
 
+  const executeNasaLookup = useCallback(async (nameToSearch: string) => {
+    const clean = nameToSearch.trim();
+    if (!clean) {
+      setErrorMsg('Enter a real exoplanet host star (e.g. TRAPPIST-1, WASP-12, KELT-9, HR 8799, 55 Cnc).');
+      return;
+    }
+    const reqId = ++loadReqSeqRef.current;
+    setDirectName(clean);
+    setLoading(true);
+    setLoadingSystem(true);
+    setLoadingMessage('QUERYING NASA EXOPLANET ARCHIVE (PSCOMPPARS)…');
+    setErrorMsg(null);
+    setFailedTx(null);
+    setEdsmRecoveryNote(null);
+    try {
+      const res = await api.lookupNasaExoplanetSystem(clean);
+      if (reqId !== loadReqSeqRef.current) return;
+      if (!res.found || !res.detail) {
+        setQueryResponse(null);
+        setActiveDetail(null);
+        setActiveDataSource('nasa');
+        setActiveDistanceFromShip(null);
+        setSelectedBodyId(null);
+        setFailedTx({
+          systemName: clean,
+          source: 'edsm',
+          kind: res.failureKind ?? 'not_found',
+          reason: res.message || `No confirmed exoplanet system matching "${clean}" in NASA Exoplanet Archive.`,
+          edsmTried: true
+        });
+        setStage('results');
+        return;
+      }
+      setQueryResponse(null);
+      setFailedTx(null);
+      setActiveDetail(res.detail);
+      setActiveDataSource('nasa');
+      setActiveFromCache(Boolean(res.fromCache));
+      setPhaseEstimated(true);
+      setActiveDistanceFromShip(computeDistFromShip(res.detail.system.x, res.detail.system.y, res.detail.system.z));
+      const bestBody =
+        res.detail.bodies.find(b => b.category === 'Planet') ??
+        res.detail.bodies[0] ??
+        null;
+      setSelectedBodyId(bestBody ? bestBody.bodyId : null);
+      setStage('results');
+    } catch (err) {
+      if (reqId !== loadReqSeqRef.current) return;
+      setErrorMsg(err instanceof Error ? err.message : 'NASA Exoplanet Archive lookup failed.');
+    } finally {
+      if (reqId === loadReqSeqRef.current) {
+        setLoading(false);
+        setLoadingSystem(false);
+        setLoadingMessage('CONSTRUCTING 3D ORBITAL SIMULATION...');
+      }
+    }
+  }, [computeDistFromShip]);
+
   const executeDirectLookup = useCallback(async (nameToSearch: string, forceEdsm = false, isRecoveryAttempt = false) => {
     const clean = nameToSearch.trim();
     if (!clean) {
@@ -933,7 +991,7 @@ export const ArchiveTerminal: React.FC<ArchiveTerminalProps> = ({
   );
 
   const dataShare = useMemo(
-    () => (activeDetail ? computeSystemDataShare(activeDetail.bodies, activeDataSource) : null),
+    () => (activeDetail && activeDataSource !== 'nasa' ? computeSystemDataShare(activeDetail.bodies, activeDataSource) : null),
     [activeDetail, activeDataSource]
   );
 
@@ -1051,6 +1109,44 @@ export const ArchiveTerminal: React.FC<ArchiveTerminalProps> = ({
                   {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CloudDownload className="w-3.5 h-3.5" />}
                   SPANSH / EDSM
                 </button>
+                <button
+                  disabled={loading || !directName.trim()}
+                  onClick={() => void executeNasaLookup(directName)}
+                  title="Query real confirmed exoplanet systems live from NASA Exoplanet Archive (pscomppars)"
+                  className="px-3.5 py-2 rounded bg-indigo-600/25 hover:bg-indigo-600/40 disabled:opacity-40 border border-indigo-400/50 text-indigo-200 text-xs font-mono font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Globe2 className="w-3.5 h-3.5" />}
+                  ★ NASA REAL
+                </button>
+              </div>
+              {/* Featured Real NASA Exoplanet Systems One-Click Strip */}
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-white/10">
+                <span className="text-[9.5px] font-mono uppercase tracking-wider text-indigo-300 font-bold mr-1">
+                  NASA REAL BENCHMARKS:
+                </span>
+                {[
+                  { name: 'TRAPPIST-1', tag: '7 Earths · HZ' },
+                  { name: 'WASP-12', tag: 'Roche Disintegration' },
+                  { name: 'KELT-9', tag: '4,000K UHJ' },
+                  { name: 'GJ 436', tag: 'Bleeding Neptune' },
+                  { name: 'HR 8799', tag: 'Young 30MY · Genesis' },
+                  { name: '55 Cnc', tag: 'Lava Super-Earth' },
+                  { name: 'HD 189733', tag: 'Eastward Hotspot' },
+                  { name: 'Kepler-16', tag: 'Circumbinary' },
+                  { name: 'TOI-178', tag: '6-Planet Chain' },
+                  { name: 'Proxima Cen', tag: '4.2 Ly Red Dwarf' }
+                ].map(item => (
+                  <button
+                    key={item.name}
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void executeNasaLookup(item.name)}
+                    title={`Simulate real NASA system ${item.name} (${item.tag})`}
+                    className="px-2 py-0.5 rounded bg-indigo-500/12 hover:bg-indigo-500/28 border border-indigo-400/30 text-[10px] font-mono text-indigo-200 transition cursor-pointer disabled:opacity-40"
+                  >
+                    {item.name}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -1297,7 +1393,8 @@ export const ArchiveTerminal: React.FC<ArchiveTerminalProps> = ({
   // ===========================================================================
   const isSpansh = activeDataSource === 'spansh';
   const isEdsm = activeDataSource === 'edsm';
-  const isRemote = isSpansh || isEdsm;
+  const isNasa = activeDataSource === 'nasa';
+  const isRemote = isSpansh || isEdsm || isNasa;
   const isHybrid = activeDataSource === 'hybrid';
   const isNotFound = failedTx?.kind === 'not_found';
   const isCorrupted = (Boolean(failedTx) && !isNotFound) || integrity?.status === 'corrupted';
@@ -1312,33 +1409,45 @@ export const ArchiveTerminal: React.FC<ArchiveTerminalProps> = ({
             ? 'bg-gradient-to-r from-red-950/80 via-[#12080c] to-[#080a10] border-red-500/60 glitch-card-corrupt'
             : isPartial
               ? 'bg-gradient-to-r from-amber-950/60 via-[#120e08] to-[#080a10] border-amber-500/50 glitch-card'
-              : isSpansh
-                ? 'bg-gradient-to-r from-teal-950/65 via-[#071116] to-[#080a10] border-teal-500/45'
-                : isEdsm
-                  ? 'bg-gradient-to-r from-sky-950/65 via-[#090d16] to-[#080a10] border-sky-500/40'
-                  : 'bg-gradient-to-r from-emerald-950/45 via-[#090b10] to-[#080a10] border-emerald-500/30'
+              : isNasa
+                ? 'bg-gradient-to-r from-indigo-950/75 via-[#090b18] to-[#080a10] border-indigo-400/50'
+                : isSpansh
+                  ? 'bg-gradient-to-r from-teal-950/65 via-[#071116] to-[#080a10] border-teal-500/45'
+                  : isEdsm
+                    ? 'bg-gradient-to-r from-sky-950/65 via-[#090d16] to-[#080a10] border-sky-500/40'
+                    : 'bg-gradient-to-r from-emerald-950/45 via-[#090b10] to-[#080a10] border-emerald-500/30'
         }`}
       >
         <div className="flex flex-wrap items-center gap-2.5 min-w-0">
           <div
             className={`px-2.5 py-1 rounded-md border font-mono text-[11px] font-bold tracking-wider uppercase flex items-center gap-1.5 ${
-              isSpansh
-                ? 'bg-teal-500/20 border-teal-400/60 text-teal-200 shadow-[0_0_16px_rgba(20,184,166,0.22)]'
-                : isEdsm
-                  ? 'bg-sky-500/20 border-sky-400/60 text-sky-200 shadow-[0_0_16px_rgba(56,189,248,0.2)]'
-                  : isHybrid
-                    ? 'bg-cyan-500/15 border-cyan-400/55 text-cyan-200 shadow-[0_0_16px_rgba(34,211,238,0.18)]'
-                    : 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200 shadow-[0_0_14px_rgba(16,185,129,0.18)]'
+              isNasa
+                ? 'bg-indigo-500/20 border-indigo-400/65 text-indigo-200 shadow-[0_0_16px_rgba(99,102,241,0.28)]'
+                : isSpansh
+                  ? 'bg-teal-500/20 border-teal-400/60 text-teal-200 shadow-[0_0_16px_rgba(20,184,166,0.22)]'
+                  : isEdsm
+                    ? 'bg-sky-500/20 border-sky-400/60 text-sky-200 shadow-[0_0_16px_rgba(56,189,248,0.2)]'
+                    : isHybrid
+                      ? 'bg-cyan-500/15 border-cyan-400/55 text-cyan-200 shadow-[0_0_16px_rgba(34,211,238,0.18)]'
+                      : 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200 shadow-[0_0_14px_rgba(16,185,129,0.18)]'
             }`}
           >
-            {isRemote ? <CloudDownload className={`w-3.5 h-3.5 ${isSpansh ? 'text-teal-300' : 'text-sky-300'}`} /> : <Database className="w-3.5 h-3.5 text-emerald-300" />}
-            {isSpansh
-              ? (activeFromCache ? 'DATA SOURCE: SPANSH LOCAL CACHE' : 'DATA SOURCE: SPANSH EXACT EPHEMERIS')
-              : isEdsm
-                ? 'DATA SOURCE: EDSM REMOTE RENDER'
-                : isHybrid
-                  ? 'DATA SOURCE: LOCAL + REMOTE SMART MERGE'
-                  : 'DATA SOURCE: LOCAL DATABASE ARCHIVE'}
+            {isNasa ? (
+              <Globe2 className="w-3.5 h-3.5 text-indigo-300" />
+            ) : isRemote ? (
+              <CloudDownload className={`w-3.5 h-3.5 ${isSpansh ? 'text-teal-300' : 'text-sky-300'}`} />
+            ) : (
+              <Database className="w-3.5 h-3.5 text-emerald-300" />
+            )}
+            {isNasa
+              ? 'DATA SOURCE: NASA EXOPLANET ARCHIVE (REAL)'
+              : isSpansh
+                ? (activeFromCache ? 'DATA SOURCE: SPANSH LOCAL CACHE' : 'DATA SOURCE: SPANSH EXACT EPHEMERIS')
+                : isEdsm
+                  ? 'DATA SOURCE: EDSM REMOTE RENDER'
+                  : isHybrid
+                    ? 'DATA SOURCE: LOCAL + REMOTE SMART MERGE'
+                    : 'DATA SOURCE: LOCAL DATABASE ARCHIVE'}
           </div>
 
           {dataShare && dataShare.totalReal > 0 && (
@@ -1396,13 +1505,15 @@ export const ArchiveTerminal: React.FC<ArchiveTerminalProps> = ({
           <span className="text-[11px] font-mono text-zinc-300 truncate">
             {isCorrupted
               ? (failedTx?.reason ?? integrity?.headline ?? 'Telemetry packet decode failed')
-              : isSpansh
-                ? `External Unvisited System · ${phaseEstimated ? 'Orbital Phase Simulated' : 'Exact Live Ephemeris'}${activeFromCache ? ' · Cached in Local DB' : ''}`
-                : isEdsm
-                  ? `External Unvisited System${phaseEstimated ? ' · Orbital Phase Simulated' : ''} · Read-Only Preview`
-                  : queryResponse
-                    ? `${queryResponse.totalMatchingSystems.toLocaleString()} Matching Systems · ${queryResponse.totalMatchingBodies.toLocaleString()} Matching Bodies`
-                    : 'Verified CMDR Journal Archive · Full Ephemeris'}
+              : isNasa
+                ? (activeDetail?.system.notes || 'Confirmed Real Exoplanet System · NASA Exoplanet Archive (pscomppars)')
+                : isSpansh
+                  ? `External Unvisited System · ${phaseEstimated ? 'Orbital Phase Simulated' : 'Exact Live Ephemeris'}${activeFromCache ? ' · Cached in Local DB' : ''}`
+                  : isEdsm
+                    ? `External Unvisited System${phaseEstimated ? ' · Orbital Phase Simulated' : ''} · Read-Only Preview`
+                    : queryResponse
+                      ? `${queryResponse.totalMatchingSystems.toLocaleString()} Matching Systems · ${queryResponse.totalMatchingBodies.toLocaleString()} Matching Bodies`
+                      : 'Verified CMDR Journal Archive · Full Ephemeris'}
           </span>
 
           {!isEdsm && !isCorrupted && activeFilterSummary.length > 0 && (
@@ -1591,8 +1702,20 @@ export const ArchiveTerminal: React.FC<ArchiveTerminalProps> = ({
             ) : (
               <div className="p-3 space-y-3 overflow-y-auto t-scroll">
                 <div className="text-[10px] font-mono uppercase tracking-widest text-sky-300 flex items-center gap-1.5">
-                  {isRemote ? <CloudDownload className={`w-3.5 h-3.5 ${isSpansh ? 'text-teal-300' : ''}`} /> : <Database className="w-3.5 h-3.5 text-emerald-400" />}
-                  {isSpansh ? (activeFromCache ? 'Spansh Local Cache' : 'Spansh Exact Ephemeris') : isEdsm ? 'EDSM Remote Simulation' : 'Local Archive Dossier'}
+                  {isNasa ? (
+                    <Globe2 className="w-3.5 h-3.5 text-indigo-300" />
+                  ) : isRemote ? (
+                    <CloudDownload className={`w-3.5 h-3.5 ${isSpansh ? 'text-teal-300' : ''}`} />
+                  ) : (
+                    <Database className="w-3.5 h-3.5 text-emerald-400" />
+                  )}
+                  {isNasa
+                    ? 'NASA Exoplanet Dossier'
+                    : isSpansh
+                      ? (activeFromCache ? 'Spansh Local Cache' : 'Spansh Exact Ephemeris')
+                      : isEdsm
+                        ? 'EDSM Remote Simulation'
+                        : 'Local Archive Dossier'}
                 </div>
 
                 {activeDetail ? (
@@ -1688,18 +1811,22 @@ export const ArchiveTerminal: React.FC<ArchiveTerminalProps> = ({
 
                     <div
                       className={`p-2.5 rounded-lg border text-[10px] leading-relaxed ${
-                        isSpansh
-                          ? 'bg-teal-950/35 border-teal-500/35 text-teal-200'
-                          : isEdsm
-                            ? 'bg-sky-950/35 border-sky-500/30 text-sky-200'
-                            : 'bg-emerald-950/25 border-emerald-500/30 text-emerald-200'
+                        isNasa
+                          ? 'bg-indigo-950/35 border-indigo-400/35 text-indigo-200'
+                          : isSpansh
+                            ? 'bg-teal-950/35 border-teal-500/35 text-teal-200'
+                            : isEdsm
+                              ? 'bg-sky-950/35 border-sky-500/30 text-sky-200'
+                              : 'bg-emerald-950/25 border-emerald-500/30 text-emerald-200'
                       }`}
                     >
-                      {isSpansh
-                        ? 'Rendered from Spansh full-ephemeris EDDN data (exact Mean Anomaly, Ascending Node, real barycenters, and hotspots). Complete systems cache locally without polluting your CMDR log.'
-                        : isEdsm
-                          ? 'Rendered live from public EDSM API telemetry. Orbital ellipses, sizes, tilts, procedural textures, and Goldilocks zones are accurate; instantaneous orbital phase angle is simulated.'
-                          : 'Loaded from your local CMDR journal archive. SYSTEM tab remains locked to your ship’s current live surroundings.'}
+                      {isNasa
+                        ? 'Loaded live from the NASA Exoplanet Archive (pscomppars). SYSTEM tab remains locked to your ship’s current live surroundings.'
+                        : isSpansh
+                          ? 'Rendered from Spansh full-ephemeris EDDN data (exact Mean Anomaly, Ascending Node, real barycenters, and hotspots). Complete systems cache locally without polluting your CMDR log.'
+                          : isEdsm
+                            ? 'Rendered live from public EDSM API telemetry. Orbital ellipses, sizes, tilts, procedural textures, and Goldilocks zones are accurate; instantaneous orbital phase angle is simulated.'
+                            : 'Loaded from your local CMDR journal archive. SYSTEM tab remains locked to your ship’s current live surroundings.'}
                     </div>
 
                     {!isRemote && activeDetail.system.systemAddress === currentSystem?.systemAddress && (
@@ -1943,7 +2070,7 @@ export const ArchiveTerminal: React.FC<ArchiveTerminalProps> = ({
 
               <SystemMapView
                 detail={activeDetail}
-                dataSource={activeDataSource}
+                dataSource={activeDataSource === 'nasa' ? 'local' : activeDataSource}
                 subView={subView}
                 selectedBodyId={selectedBodyId}
                 liveStatus={null}

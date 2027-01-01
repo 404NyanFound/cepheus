@@ -165,6 +165,10 @@ export const api = {
     jsonFetch<ArchiveSystemLookupResponse>(
       `/api/archive/lookup?name=${encodeURIComponent(name)}&forceEdsm=${forceEdsm ? 'true' : 'false'}`
     ),
+  lookupNasaExoplanetSystem: (name: string) =>
+    jsonFetch<ArchiveSystemLookupResponse>(
+      `/api/archive/nasa/lookup?name=${encodeURIComponent(name)}`
+    ),
   syncDiscord: () => jsonFetch<DiscordStatus>('/api/discord/sync', { method: 'POST' }),
   testDiscordWebhook: (
     webhookUrl: string,

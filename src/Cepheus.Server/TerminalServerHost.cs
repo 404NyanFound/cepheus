@@ -70,6 +70,7 @@ public sealed class TerminalServerHost : IAsyncDisposable
     public JournalSyncService SyncService { get; }
     public EdsmService EdsmService { get; }
     public SpanshService SpanshService { get; }
+    public NasaExoplanetService NasaService { get; }
     public EddnService EddnService { get; }
     public TwitchChatService TwitchService { get; }
     public DiscordIntegrationService DiscordService { get; }
@@ -81,6 +82,7 @@ public sealed class TerminalServerHost : IAsyncDisposable
         JournalSyncService sync,
         EdsmService edsm,
         SpanshService spansh,
+        NasaExoplanetService nasa,
         EddnService eddn,
         TwitchChatService twitch,
         DiscordIntegrationService discord)
@@ -91,6 +93,7 @@ public sealed class TerminalServerHost : IAsyncDisposable
         SyncService = sync;
         EdsmService = edsm;
         SpanshService = spansh;
+        NasaService = nasa;
         EddnService = eddn;
         TwitchService = twitch;
         DiscordService = discord;
@@ -126,6 +129,7 @@ public sealed class TerminalServerHost : IAsyncDisposable
         var sync = new JournalSyncService(db);
         var edsm = new EdsmService(db);
         var spansh = new SpanshService(db);
+        var nasa = new NasaExoplanetService();
         var eddn = new EddnService(db, edsm)
         {
             IsInHyperspaceProvider = () => sync.Processor.IsInHyperspace
@@ -451,7 +455,7 @@ public sealed class TerminalServerHost : IAsyncDisposable
             _ = hub.Clients.All.SendAsync("DiscordStatusUpdated", new { connected, message = msg });
         };
 
-        MapEndpoints(app, baseUrl, db, sync, edsm, spansh, eddn, twitch, discord, hub, () => latestIntegrity, r => latestIntegrity = r, v => activeView = v, activeDataDir, dbPath, pickFolderHandler);
+        MapEndpoints(app, baseUrl, db, sync, edsm, spansh, nasa, eddn, twitch, discord, hub, () => latestIntegrity, r => latestIntegrity = r, v => activeView = v, activeDataDir, dbPath, pickFolderHandler);
         app.MapHub<TerminalHub>("/hub/terminal");
 
         // Resolve built React UI static files & persistent user drop-in ship models directory
@@ -604,7 +608,7 @@ public sealed class TerminalServerHost : IAsyncDisposable
             }
         }, ct);
 
-        return new TerminalServerHost(app, baseUrl, db, sync, edsm, spansh, eddn, twitch, discord);
+        return new TerminalServerHost(app, baseUrl, db, sync, edsm, spansh, nasa, eddn, twitch, discord);
     }
 
     private static void MapEndpoints(
@@ -614,6 +618,7 @@ public sealed class TerminalServerHost : IAsyncDisposable
         JournalSyncService sync,
         EdsmService edsm,
         SpanshService spansh,
+        NasaExoplanetService nasa,
         EddnService eddn,
         TwitchChatService twitch,
         DiscordIntegrationService discord,
@@ -1391,6 +1396,12 @@ public sealed class TerminalServerHost : IAsyncDisposable
         {
             var settings = db.GetSettings();
             return Results.Ok(db.QueryArchive(req, settings.UppercaseSuffixes));
+        });
+
+        app.MapGet("/api/archive/nasa/lookup", async (string name, CancellationToken ct) =>
+        {
+            var resp = await nasa.LookupSystemAsync(name, ct);
+            return Results.Ok(resp);
         });
 
         app.MapGet("/api/archive/lookup", async (string name, bool? forceEdsm, CancellationToken ct) =>
@@ -2745,6 +2756,7 @@ public sealed class TerminalServerHost : IAsyncDisposable
         EddnService.Dispose();
         SyncService.Dispose();
         SpanshService.Dispose();
+        NasaService.Dispose();
         EdsmService.Dispose();
         await _app.StopAsync();
         await _app.DisposeAsync();
