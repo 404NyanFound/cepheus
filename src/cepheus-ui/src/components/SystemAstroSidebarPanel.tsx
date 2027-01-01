@@ -141,8 +141,71 @@ export const SystemAstroSidebarPanel: React.FC<SystemAstroSidebarPanelProps> = (
                   <span>{ph.extraMetricLabel}</span>
                   <span className="text-white font-bold">{ph.extraMetricValue}</span>
                 </div>
+                {ph.scientificTier && ph.fidelityPct != null && (
+                  <div className="mt-1.5 flex items-center justify-between gap-2 text-[9px]">
+                    <span
+                      className="px-1.5 py-0.5 rounded font-bold tracking-wider border shrink-0"
+                      style={{
+                        borderColor:
+                          ph.scientificTier === 'OBSERVED'
+                            ? 'rgba(52,211,153,0.45)'
+                            : ph.scientificTier === 'MODELLED'
+                              ? 'rgba(56,189,248,0.45)'
+                              : 'rgba(192,132,252,0.45)',
+                        background:
+                          ph.scientificTier === 'OBSERVED'
+                            ? 'rgba(52,211,153,0.12)'
+                            : ph.scientificTier === 'MODELLED'
+                              ? 'rgba(56,189,248,0.12)'
+                              : 'rgba(192,132,252,0.12)',
+                        color:
+                          ph.scientificTier === 'OBSERVED'
+                            ? '#6ee7b7'
+                            : ph.scientificTier === 'MODELLED'
+                              ? '#7dd3fc'
+                              : '#d8b4fe'
+                      }}
+                      title="Scientific observational grounding & telemetry-weighted model fidelity"
+                    >
+                      {ph.scientificTier} · {ph.fidelityPct}%
+                    </span>
+                    {ph.citation && (
+                      <span className="text-zinc-500 truncate" title={ph.citation}>
+                        {ph.citation}
+                      </span>
+                    )}
+                  </div>
+                )}
                 {ph.summary && (
                   <p className="text-[9.5px] text-zinc-400 mt-1 leading-relaxed">{ph.summary}</p>
+                )}
+                {ph.proofNote && (
+                  <div
+                    className={`mt-1.5 rounded px-2 py-1 border text-[9px] leading-relaxed ${
+                      ph.scientificTier === 'OBSERVED'
+                        ? 'bg-emerald-950/30 border-emerald-400/25 text-emerald-200/90'
+                        : ph.scientificTier === 'MODELLED'
+                          ? 'bg-sky-950/30 border-sky-400/25 text-sky-200/90'
+                          : 'bg-purple-950/30 border-purple-400/25 text-purple-200/90'
+                    }`}
+                  >
+                    <span
+                      className={`font-bold ${
+                        ph.scientificTier === 'OBSERVED'
+                          ? 'text-emerald-300'
+                          : ph.scientificTier === 'MODELLED'
+                            ? 'text-sky-300'
+                            : 'text-purple-300'
+                      }`}
+                    >
+                      {ph.scientificTier === 'OBSERVED'
+                        ? 'OBSERVATIONAL PROOF: '
+                        : ph.scientificTier === 'MODELLED'
+                          ? 'SCIENTIFIC BASIS: '
+                          : 'THEORETICAL BASIS: '}
+                    </span>
+                    {ph.proofNote}
+                  </div>
                 )}
               </div>
             );
