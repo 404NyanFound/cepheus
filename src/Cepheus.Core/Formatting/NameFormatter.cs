@@ -63,11 +63,17 @@ public static partial class NameFormatter
         return bodyName;
     }
 
+    /// <summary>
+    /// Strictly evaluates Elite Dangerous KGBFOAM scoopable star classes (O, B, A, F, G, K, M and their
+    /// giant/supergiant variants like K_OrangeGiant, M_RedGiant, M_RedSuperGiant).
+    /// Explicitly rejects TTS, AeBe, L/T/Y brown dwarfs, C/S/MS carbon stars, Wolf-Rayet, White Dwarfs,
+    /// Neutron Stars, and Black Holes.
+    /// </summary>
     public static bool IsScoopable(string? starClass)
     {
         if (string.IsNullOrWhiteSpace(starClass))
             return false;
-        var root = starClass.Split('_')[0];
+        var root = starClass.Trim().Split('_')[0].Trim();
         return ScoopableClasses.Contains(root);
     }
 

@@ -2186,7 +2186,16 @@ export function App() {
     void selectSystemByAddress(rec.systemAddress, true, rec.bodyId !== null, rec.bodyId ?? undefined);
   };
 
-  // Fuel & Last Scoopable Star Route Guard — only warns when within 5 jumps of an upcoming dry stretch
+  // Strict Elite Dangerous KGBFOAM scoopability check (ONLY O, B, A, F, G, K, M and their _Giant/_SuperGiant variants).
+  // Explicitly treats TTS, AeBe, L/T/Y brown dwarfs, C/S/MS carbon stars, W*, D*, N, H, etc. as NON-scoopable.
+  const isStarClassScoopable = (starClass?: string | null): boolean => {
+    if (!starClass) return false;
+    const root = starClass.trim().split('_')[0].trim().toUpperCase();
+    return root === 'O' || root === 'B' || root === 'A' || root === 'F' || root === 'G' || root === 'K' || root === 'M';
+  };
+
+  // Fuel & Last Scoopable Star Route Guard — strictly checks KGBFOAM (rejecting TTS/AeBe/L/T/Y/etc.)
+  // and only warns when within 5 jumps of an upcoming hazardous non-scoopable stretch (or already inside one).
   const routeFuelGuard = useMemo(() => {
     const route = commander?.activeNavRoute ?? [];
     if (route.length === 0) return null;
@@ -2196,10 +2205,19 @@ export function App() {
       : -1;
     const shipIdx = curIdx >= 0 ? curIdx : 0;
 
-    // Scan ONLY upcoming legs ahead of the ship to locate the next hazardous non-scoopable stretch
+    // Account for an active dry stretch if the ship is ALREADY sitting at a non-scoopable star (e.g. TTS, L, T, Y, N, H)
     let curStreak = 0;
-    let streakStartOffset = 0; // 0 = very next jump enters stretch
-    let lastScoopSeen: string | null = route[shipIdx]?.isScoopable ? route[shipIdx].displayName : null;
+    let streakStartOffset = 0; // 0 = currently inside or very next jump enters stretch
+    const curStarScoopable = isStarClassScoopable(route[shipIdx]?.starClass);
+    if (!curStarScoopable) {
+      for (let back = shipIdx; back >= 0; back--) {
+        if (isStarClassScoopable(route[back]?.starClass)) break;
+        curStreak++;
+      }
+      streakStartOffset = 0;
+    }
+
+    let lastScoopSeen: string | null = curStarScoopable ? route[shipIdx].displayName : null;
     let nextHazard: {
       streak: number;
       jumpsUntilStretch: number;
@@ -2210,13 +2228,13 @@ export function App() {
     for (let i = shipIdx + 1; i < route.length; i++) {
       const wp = route[i];
       const offset = i - (shipIdx + 1);
-      if (wp.isScoopable) {
+      if (isStarClassScoopable(wp.starClass)) {
         if (curStreak >= 3) {
           nextHazard = {
             streak: curStreak,
             jumpsUntilStretch: streakStartOffset,
             lastScoopableName: lastScoopSeen,
-            isAtLastScoopNow: streakStartOffset === 0 && Boolean(route[shipIdx]?.isScoopable)
+            isAtLastScoopNow: streakStartOffset === 0 && curStarScoopable
           };
           break;
         }
@@ -2234,7 +2252,7 @@ export function App() {
         streak: curStreak,
         jumpsUntilStretch: streakStartOffset,
         lastScoopableName: lastScoopSeen,
-        isAtLastScoopNow: streakStartOffset === 0 && Boolean(route[shipIdx]?.isScoopable)
+        isAtLastScoopNow: streakStartOffset === 0 && curStarScoopable
       };
     }
 
@@ -3618,8 +3636,8 @@ export function App() {
                     <span className="px-2 py-0.5 rounded bg-white text-black font-bold">
                       {selectedWaypoint.starClass === 'H' ? 'BLACK HOLE' : `CLASS ${selectedWaypoint.starClass}`}
                     </span>
-                    <span className={`px-2 py-0.5 rounded font-bold ${selectedWaypoint.isScoopable ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'}`}>
-                      {selectedWaypoint.isScoopable ? 'SCOOPABLE' : 'NON-SCOOPABLE'}
+                    <span className={`px-2 py-0.5 rounded font-bold ${isStarClassScoopable(selectedWaypoint.starClass) ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'}`}>
+                      {isStarClassScoopable(selectedWaypoint.starClass) ? 'SCOOPABLE (KGBFOAM)' : 'NON-SCOOPABLE'}
                     </span>
                   </div>
                   <div className="p-2.5 rounded border bg-white/[0.03]" style={{ borderColor: 'var(--t-border-subtle)' }}>
@@ -3797,11 +3815,12 @@ export function App() {
                     {shownAhead.map((wp, i) => {
                       const isLast = i === shownAhead.length - 1 && hiddenTail === 0;
                       const starCol = getStarColor(wp.starClass);
+                      const wpScoopable = isStarClassScoopable(wp.starClass);
                       return (
                         <React.Fragment key={`${wp.systemAddress}-${wp.index}`}>
                           <span
                             className="h-[1.5px] flex-1 min-w-[6px]"
-                            style={{ background: wp.isScoopable ? 'rgba(255,255,255,0.28)' : 'rgba(251,191,36,0.55)' }}
+                            style={{ background: wpScoopable ? 'rgba(255,255,255,0.28)' : 'rgba(251,191,36,0.55)' }}
                           />
                           <button
                             type="button"
@@ -3810,12 +3829,12 @@ export function App() {
                               setFocusTrigger(p => ({ x: wp.x, y: wp.y, z: wp.z, dist: 95, seq: (p?.seq ?? 0) + 1 }));
                               void selectSystemByAddress(wp.systemAddress, true, false);
                             }}
-                            title={`Jump +${i + 1}: ${wp.displayName} (Class ${wp.starClass} · ${wp.isScoopable ? 'Scoopable' : 'NON-SCOOPABLE'})`}
+                            title={`Jump +${i + 1}: ${wp.displayName} (Class ${wp.starClass} · ${wpScoopable ? 'Scoopable KGBFOAM' : 'NON-SCOOPABLE'})`}
                             className="shrink-0 cursor-pointer hover:scale-125 transition-transform flex items-center justify-center"
                           >
                             {isLast ? (
                               <span className="px-1 rounded border border-sky-400/70 bg-sky-500/15 text-sky-200 font-bold text-[9px]">DEST</span>
-                            ) : wp.isScoopable ? (
+                            ) : wpScoopable ? (
                               <span className="w-2 h-2 rounded-full inline-block" style={{ background: starCol }} />
                             ) : (
                               <span className="text-amber-400 font-bold leading-none text-[10px]">▲</span>

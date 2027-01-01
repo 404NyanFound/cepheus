@@ -1021,4 +1021,14 @@ public sealed class CartographyEngineTests : IDisposable
         Assert.Equal("has_survey_targets", reloaded.AutoDirector.AutomationRules[1].Condition);
         Assert.Equal("sidebar_survey", reloaded.AutoDirector.AutomationRules[1].Action);
     }
+
+    [Fact]
+    public void NameFormatter_IsScoopable_StrictlyAllowsOnlyKgbfoamAndRejectsProtostarsAndExotics()
+    {
+        foreach (var scoop in new[] { "O", "B", "A", "F", "G", "K", "M", "o", "K_OrangeGiant", "M_RedGiant", "M_RedSuperGiant", "B_BlueWhiteSuperGiant", " A " })
+            Assert.True(NameFormatter.IsScoopable(scoop), $"Expected {scoop} to be scoopable");
+
+        foreach (var nonScoop in new[] { "TTS", "AeBe", "L", "T", "Y", "C", "CN", "CJ", "CH", "CS", "S", "MS", "W", "WN", "WC", "WO", "D", "DA", "DB", "DC", "N", "H", "SupermassiveBlackHole", "", " " })
+            Assert.False(NameFormatter.IsScoopable(nonScoop), $"Expected {nonScoop} to be NON-scoopable");
+    }
 }
