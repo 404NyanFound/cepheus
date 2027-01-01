@@ -44,7 +44,9 @@ function formatTimeMY(my: number | null): string {
   if (my >= 100_000) return '>100 GY';
   if (my >= 1000) return `${(my / 1000).toFixed(2)} GY`;
   if (my >= 10) return `${Math.round(my)} MY`;
-  return `${my.toFixed(1)} MY`;
+  if (my >= 1) return `${my.toFixed(1)} MY`;
+  if (my >= 0.001) return `${Math.max(1, Math.round(my * 1000))} kY`;
+  return '<1 kY';
 }
 
 export const GenesisForecastPanel: React.FC<GenesisForecastPanelProps> = ({
@@ -178,7 +180,7 @@ export const GenesisForecastPanel: React.FC<GenesisForecastPanelProps> = ({
 
         <div className="grid grid-cols-7 gap-1">
           {FUTURE_EPOCH_PRESETS_MY.map((preset) => {
-            const active = Math.abs(futureEpochMY - preset) < 0.5;
+            const active = preset === 0 ? futureEpochMY <= 0 : Math.abs(futureEpochMY - preset) < 0.5;
             const label =
               preset === 0 ? 'NOW' : preset >= 1000 ? `+${preset / 1000}G` : `+${preset}M`;
             return (
@@ -452,11 +454,241 @@ export const GenesisForecastPanel: React.FC<GenesisForecastPanelProps> = ({
             </span>
           </div>
           <p className="text-[10px] text-rose-100/85 leading-relaxed">{forecast.binaryStability.summary}</p>
+          {forecast.binaryStability.proofNote && (
+            <div className="rounded px-2 py-1 bg-emerald-950/30 border border-emerald-400/25 text-[9px] text-emerald-200/90 leading-relaxed">
+              <span className="font-bold text-emerald-300">OBSERVATIONAL PROOF: </span>
+              {forecast.binaryStability.proofNote}
+            </div>
+          )}
           {forecast.binaryStability.perturbedPlanetNames.length > 0 && (
             <div className="text-[10px] text-rose-200 font-bold pt-0.5">
               ⚠ Perturbed Orbits: {forecast.binaryStability.perturbedPlanetNames.join(', ')}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Binary Star Orbital Decay & Stellar Collisions/Mergers (Peters 1964 / V1309 Sco / Paczyński 1976) */}
+      {forecast.stellarMergerCandidates && forecast.stellarMergerCandidates.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[10px] font-bold tracking-widest text-fuchsia-300 uppercase">
+            <span className="flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-fuchsia-400" />
+              <span>BINARY STAR DECAY &amp; MERGERS ({forecast.stellarMergerCandidates.length})</span>
+            </span>
+            <span className="text-[9px] text-fuchsia-200/80">COLLISION FORECAST</span>
+          </div>
+
+          <div className="space-y-2">
+            {forecast.stellarMergerCandidates.map((m) => {
+              const isGw = m.mechanism === 'gw_inspiral';
+              const isContact = m.mechanism === 'contact_merger';
+              const isTheoretical = Boolean(m.isTheoretical || m.mechanism === 'binary_planet_darwin');
+              const confStyle = isTheoretical
+                ? 'bg-purple-500/20 text-purple-200 border-purple-400/50'
+                : m.confidencePct >= 80
+                  ? 'bg-emerald-500/18 text-emerald-200 border-emerald-400/45'
+                  : m.confidencePct >= 65
+                    ? 'bg-amber-500/18 text-amber-200 border-amber-400/45'
+                    : 'bg-rose-500/18 text-rose-200 border-rose-400/45';
+              const cardTheme = isGw
+                ? 'bg-fuchsia-950/30 border-fuchsia-400/50'
+                : isContact
+                  ? 'bg-rose-950/25 border-rose-400/45'
+                  : 'bg-purple-950/25 border-purple-400/45';
+              const mergeJumpMY = Math.max(0.1, Number((m.mergeMY * 1.05).toFixed(2)));
+              const midJumpMY = Math.max(0.05, Number((m.mergeMY * 0.65).toFixed(2)));
+
+              return (
+                <div key={m.id} className={`rounded p-2.5 border space-y-1.5 ${cardTheme}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-[11px] text-fuchsia-100 truncate">
+                      {m.primaryName} + {m.secondaryName}
+                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span
+                        className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${confStyle}`}
+                        title={`Scientific confidence (${m.confidencePct}%): ${m.proofNote}`}
+                      >
+                        {isTheoretical ? `THEORETICAL · ${m.confidencePct}%` : `${m.confidence} · ${m.confidencePct}%`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onFocusBody(m.primaryBodyId, true)}
+                        className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[9px] font-bold text-white cursor-pointer border border-white/15"
+                        title={`Focus ${m.primaryName} in 1:1 3D Orrery`}
+                      >
+                        FOCUS
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-[9px]">
+                    <span className="px-1.5 py-0.5 rounded bg-fuchsia-500/20 border border-fuchsia-400/40 text-fuchsia-200 font-bold tracking-wider">
+                      {m.mechanismLabel}
+                    </span>
+                    <span className="text-zinc-300 font-bold truncate">{m.outcomeLabel}</span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                    <div className="rounded px-2 py-1 bg-black/35 border border-fuchsia-400/25">
+                      <div className="text-[8.5px] text-zinc-400">EST. COLLISION TIMELINE</div>
+                      <div className="font-bold text-fuchsia-200">+{formatTimeMY(m.mergeMY)}</div>
+                    </div>
+                    <div className="rounded px-2 py-1 bg-black/35 border border-fuchsia-400/25">
+                      <div className="text-[8.5px] text-zinc-400">DECAY / TRIGGER METRIC</div>
+                      <div className="font-bold text-rose-200 truncate">{m.metricLabel}</div>
+                    </div>
+                  </div>
+
+                  <p className="text-[10px] text-fuchsia-100/85 leading-relaxed">{m.summary}</p>
+
+                  <div
+                    className={`rounded px-2 py-1 border text-[9px] leading-relaxed ${
+                      isTheoretical
+                        ? 'bg-purple-950/35 border-purple-400/30 text-purple-200/90'
+                        : 'bg-emerald-950/30 border-emerald-400/25 text-emerald-200/90'
+                    }`}
+                  >
+                    <span className={`font-bold ${isTheoretical ? 'text-purple-300' : 'text-emerald-300'}`}>
+                      {isTheoretical ? 'THEORETICAL BASIS: ' : 'OBSERVATIONAL PROOF: '}
+                    </span>
+                    {m.proofNote}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-0.5 text-[9px] text-zinc-400">
+                    <span className="truncate">{m.citation}</span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {(isGw || isContact || isTheoretical) && (
+                        <button
+                          type="button"
+                          onClick={() => onChangeFutureEpoch(midJumpMY)}
+                          className="px-1.5 py-0.5 rounded bg-purple-500/20 hover:bg-purple-500/35 text-purple-100 border border-purple-400/40 font-bold cursor-pointer"
+                          title={`Jump to +${formatTimeMY(midJumpMY)} to watch binary stars spiral inward`}
+                        >
+                          MID-INSPIRAL
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onChangeFutureEpoch(mergeJumpMY)}
+                        className="px-1.5 py-0.5 rounded bg-fuchsia-500/25 hover:bg-fuchsia-500/40 text-fuchsia-100 border border-fuchsia-400/50 font-bold cursor-pointer"
+                        title={`Jump past collision (+${formatTimeMY(mergeJumpMY)}) to view merged remnant`}
+                      >
+                        MERGE →
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Goldreich & Soter (1966) Tidal Orbital Decay Detector */}
+      {forecast.tidalDecayCandidates && forecast.tidalDecayCandidates.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[10px] font-bold tracking-widest text-orange-300 uppercase">
+            <span className="flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 text-orange-400" />
+              <span>TIDAL ORBITAL DECAY ({forecast.tidalDecayCandidates.length})</span>
+            </span>
+            <span className="text-[9px] text-orange-200/80">INSPIRAL DETECTED</span>
+          </div>
+
+          <div className="space-y-2">
+            {forecast.tidalDecayCandidates.map((d) => {
+              const dpFmt =
+                Math.abs(d.periodDecayMsPerYr) >= 10
+                  ? `${d.periodDecayMsPerYr.toFixed(1)} ms/yr`
+                  : `${d.periodDecayMsPerYr.toFixed(2)} ms/yr`;
+              const confStyle =
+                d.confidencePct >= 80
+                  ? 'bg-emerald-500/18 text-emerald-200 border-emerald-400/45'
+                  : d.confidencePct >= 65
+                    ? 'bg-amber-500/18 text-amber-200 border-amber-400/45'
+                    : 'bg-rose-500/18 text-rose-200 border-rose-400/45';
+              const infallJumpMY = Math.max(0.05, Number((d.infallMY * 1.1).toFixed(2)));
+              const midJumpMY = Math.max(0.02, Number((d.infallMY * 0.55).toFixed(2)));
+              return (
+                <div
+                  key={d.id}
+                  className="rounded p-2.5 bg-orange-950/25 border border-orange-400/45 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-[11px] text-orange-200 truncate">
+                      {d.bodyName}
+                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span
+                        className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${confStyle}`}
+                        title={`Goldreich-Soter model confidence (${d.confidencePct}%): reflects tidal Q' uncertainty and ${d.hostSpinVerified ? 'verified' : 'estimated'} host spin period`}
+                      >
+                        {d.confidence} · {d.confidencePct}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onFocusBody(d.bodyId, true)}
+                        className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[9px] font-bold text-white cursor-pointer border border-white/15"
+                        title={`Focus ${d.bodyName} in 1:1 3D Orrery`}
+                      >
+                        FOCUS
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                    <div className="rounded px-2 py-1 bg-black/35 border border-orange-400/25">
+                      <div className="text-[8.5px] text-zinc-400">EST. INFALL TIMELINE</div>
+                      <div className="font-bold text-orange-200">
+                        +{formatTimeMY(d.infallMY)}
+                        {d.rocheDisruptFirst ? ' (ROCHE)' : ''}
+                      </div>
+                    </div>
+                    <div className="rounded px-2 py-1 bg-black/35 border border-orange-400/25">
+                      <div className="text-[8.5px] text-zinc-400">PERIOD DECAY (dP/dt)</div>
+                      <div className="font-bold text-rose-200">{dpFmt}</div>
+                    </div>
+                  </div>
+
+                  <p className="text-[10px] text-orange-100/85 leading-relaxed">{d.summary}</p>
+
+                  {d.proofNote && (
+                    <div className="rounded px-2 py-1 bg-emerald-950/30 border border-emerald-400/25 text-[9px] text-emerald-200/90 leading-relaxed">
+                      <span className="font-bold text-emerald-300">OBSERVATIONAL PROOF: </span>
+                      {d.proofNote}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 pt-0.5 text-[9px] text-zinc-400">
+                    <span className="truncate">
+                      {d.citation}
+                      {!d.hostSpinVerified ? ' · spin est.' : ''}
+                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onChangeFutureEpoch(midJumpMY)}
+                        className="px-1.5 py-0.5 rounded bg-orange-500/18 hover:bg-orange-500/35 text-orange-100 border border-orange-400/40 font-bold cursor-pointer"
+                        title={`Jump midway into inspiral (+${formatTimeMY(midJumpMY)}) to observe orbital shrinking`}
+                      >
+                        MID-DECAY
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeFutureEpoch(infallJumpMY)}
+                        className="px-1.5 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/35 text-rose-100 border border-rose-400/45 font-bold cursor-pointer"
+                        title={`Jump past estimated infall (+${formatTimeMY(infallJumpMY)})`}
+                      >
+                        INFALL →
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -528,6 +760,12 @@ export const GenesisForecastPanel: React.FC<GenesisForecastPanelProps> = ({
                     </span>
                   </div>
                   <p className="text-[10px] text-zinc-400 mt-1 leading-relaxed">{c.mechanism}</p>
+                  {c.proofNote && (
+                    <div className="mt-1.5 rounded px-2 py-1 bg-emerald-950/30 border border-emerald-400/25 text-[9px] text-emerald-200/90 leading-relaxed">
+                      <span className="font-bold text-emerald-300">OBSERVATIONAL PROOF: </span>
+                      {c.proofNote}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -544,14 +782,20 @@ export const GenesisForecastPanel: React.FC<GenesisForecastPanelProps> = ({
         <div className="space-y-1.5">
           {forecast.milestones.map((m, i) => {
             const isDanger = m.stage === 'SUPERNOVA' || m.stage === 'RED_GIANT';
+            const isDecay = m.stage === 'TIDAL_DECAY';
+            const isMerger = m.stage === 'STELLAR_MERGER';
             const dotClass =
               m.stage === 'CURRENT'
                 ? 'bg-emerald-400'
-                : isDanger
-                  ? 'bg-rose-400'
-                  : m.stage === 'WHITE_DWARF' || m.stage === 'NEUTRON_OR_BH'
-                    ? 'bg-purple-400'
-                    : 'bg-sky-400';
+                : isMerger
+                  ? 'bg-fuchsia-400'
+                  : isDecay
+                    ? 'bg-orange-400'
+                    : isDanger
+                      ? 'bg-rose-400'
+                      : m.stage === 'WHITE_DWARF' || m.stage === 'NEUTRON_OR_BH'
+                        ? 'bg-purple-400'
+                        : 'bg-sky-400';
             return (
               <div
                 key={`${m.stage}_${i}`}
@@ -564,7 +808,13 @@ export const GenesisForecastPanel: React.FC<GenesisForecastPanelProps> = ({
                     <div className="flex items-center gap-1.5 shrink-0">
                       <span
                         className={`text-[10px] font-bold ${
-                          isDanger ? 'text-rose-300' : 'text-zinc-400'
+                          isMerger
+                            ? 'text-fuchsia-300'
+                            : isDecay
+                              ? 'text-orange-300'
+                              : isDanger
+                                ? 'text-rose-300'
+                                : 'text-zinc-400'
                         }`}
                       >
                         {m.epochDeltaMY === 0 ? 'NOW' : `+${formatTimeMY(m.epochDeltaMY)}`}
@@ -576,9 +826,13 @@ export const GenesisForecastPanel: React.FC<GenesisForecastPanelProps> = ({
                           const targetMY =
                             m.epochDeltaMY === 0
                               ? 0
-                              : m.stage === 'RED_GIANT' || m.stage === 'SUPERNOVA'
-                                ? m.epochDeltaMY + 5
-                                : m.epochDeltaMY;
+                              : m.stage === 'STELLAR_MERGER'
+                                ? Math.max(0.1, Number((m.epochDeltaMY * 1.05).toFixed(2)))
+                                : m.stage === 'TIDAL_DECAY'
+                                  ? Math.max(0.05, Number((m.epochDeltaMY * 1.1).toFixed(2)))
+                                  : m.stage === 'RED_GIANT' || m.stage === 'SUPERNOVA'
+                                    ? m.epochDeltaMY + 5
+                                    : m.epochDeltaMY;
                           onChangeFutureEpoch(targetMY);
                         }}
                         className="px-1.5 py-0.2 rounded bg-sky-500/18 hover:bg-sky-500/35 text-sky-200 border border-sky-400/35 text-[8.5px] font-bold cursor-pointer"
@@ -611,7 +865,7 @@ export const GenesisForecastPanel: React.FC<GenesisForecastPanelProps> = ({
       )}
 
       <div className="text-[9.5px] text-zinc-500 pt-2 border-t border-white/10">
-        LOCAL TELEMETRY ONLY · IDA &amp; LIN (2004) · HOLMAN–WIEGERT (1999) · CRIDA–CHARNOZ (2012)
+        LOCAL TELEMETRY ONLY · IDA &amp; LIN (2004) · HOLMAN–WIEGERT (1999) · CRIDA–CHARNOZ (2012) · GOLDREICH–SOTER (1966) · PETERS (1964) GR
       </div>
     </div>
   );

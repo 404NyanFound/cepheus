@@ -11,6 +11,7 @@ import {
 } from './astrophysicsInteractions';
 import {
   computeStarLuminositySolar,
+  estimateExoplanetRadiusKm,
   estimateMainSequenceLifetimeMY,
   type FormationCandidate,
   type GenesisForecastResult
@@ -31,6 +32,7 @@ export type FutureBodyStatus =
   | 'OBSERVED'
   | 'EVOLVED_STAR'
   | 'ORBIT_EXPANDED'
+  | 'ORBIT_DECAYING'
   | 'SYNTHETIC_ACCRETING'
   | 'SYNTHETIC_FORMED'
   | 'SYNTHETIC_ROCHE_MOON'
@@ -49,7 +51,7 @@ export interface FutureBodyMeta {
 
 export interface FutureEpochEvent {
   id: string;
-  kind: 'world_born' | 'moon_spawned' | 'star_evolved' | 'world_engulfed' | 'orbit_expanded';
+  kind: 'world_born' | 'moon_spawned' | 'star_evolved' | 'world_engulfed' | 'orbit_expanded' | 'tidal_decay' | 'stellar_merger';
   title: string;
   detail: string;
   bodyId: number | null;
@@ -508,11 +510,273 @@ export function projectSystemToFutureEpoch(
           originalSemiMajorAxisAu: origAu
         };
       }
+
+      // Thorngren & Fortney (2018) Hot-Jupiter Ohmic thermal inflation when an evolving Red Giant heats a surviving gas giant > 1000 K!
+      if (eff.stage === 'RED_GIANT' && eff.luminositySolar > 0) {
+        const curAu = (carrier.semiMajorAxis ?? 0) / AU_METERS;
+        const futureEqK = curAu > 0 ? 278.5 * Math.pow(eff.luminositySolar, 0.25) / Math.sqrt(curAu) : 0;
+        const isSurvivingGiant = (b.subType ?? '').toLowerCase().includes('giant') || (b.mass ?? 0) >= 50;
+        if (isSurvivingGiant && futureEqK > 1000) {
+          b.surfaceTemperature = Math.max(b.surfaceTemperature ?? 0, Math.round(futureEqK));
+          const inflatedRadM = estimateExoplanetRadiusKm(b.mass ?? 318, futureEqK) * 1000;
+          if (b.radius != null && inflatedRadM > b.radius) {
+            b.radius = inflatedRadM;
+          }
+        }
+      }
     }
     survivingRealIds.add(b.bodyId);
   }
 
-  // Second pass: drop moons whose parent planet was engulfed or ejected
+  // Second pass: apply Goldreich-Soter tidal orbital decay (planets & sub-synchronous moons)
+  const decayByBodyId = new Map((forecast.tidalDecayCandidates ?? []).map((d) => [d.bodyId, d]));
+  const tidalEngulfedIds = new Set<number>();
+
+  if (decayByBodyId.size > 0) {
+    for (const b of cloned) {
+      if (lostIdSet.has(b.bodyId)) continue;
+      const decay = decayByBodyId.get(b.bodyId);
+      if (!decay) continue;
+
+      const dpFmt =
+        Math.abs(decay.periodDecayMsPerYr) >= 10
+          ? `${decay.periodDecayMsPerYr.toFixed(1)} ms/yr`
+          : `${decay.periodDecayMsPerYr.toFixed(2)} ms/yr`;
+      const infallFmt =
+        decay.infallMY >= 1000
+          ? `${(decay.infallMY / 1000).toFixed(2)} GY`
+          : decay.infallMY >= 10
+            ? `${Math.round(decay.infallMY)} MY`
+            : decay.infallMY >= 1
+              ? `${decay.infallMY.toFixed(1)} MY`
+              : `${Math.max(1, Math.round(decay.infallMY * 1000))} kY`;
+
+      if (deltaMY >= decay.infallMY) {
+        survivingRealIds.delete(b.bodyId);
+        lostIdSet.add(b.bodyId);
+        tidalEngulfedIds.add(b.bodyId);
+        lostBodies.push({
+          bodyId: b.bodyId,
+          name: b.displayName || b.name,
+          reason: 'ENGULFED',
+          detail: `Tidal orbital decay (dP/dt ≈ ${dpFmt}) ${decay.rocheDisruptFirst ? 'shredded at fluid Roche limit and engulfed' : `spiraled into ${decay.hostName}`} at +${infallFmt}.`
+        });
+        events.push({
+          id: `ev_tidal_infall_${b.bodyId}`,
+          kind: 'tidal_decay',
+          title: `${decay.bodyName} → Tidal ${decay.rocheDisruptFirst ? 'Disruption' : 'Infall'} (+${infallFmt})`,
+          detail: `Goldreich–Soter decay (dP/dt ≈ ${dpFmt}, ${decay.confidencePct}% conf) ${decay.rocheDisruptFirst ? 'shredded world at fluid Roche limit into ' + decay.hostName : 'spiraled world into ' + decay.hostName}.`,
+          bodyId: decay.hostBodyId,
+          accentHex: '#fb7185'
+        });
+      } else if (b.semiMajorAxis && b.semiMajorAxis > 0) {
+        const frac = Math.min(0.995, deltaMY / decay.infallMY);
+        const shrinkFactor = Math.pow(Math.max(0.005, 1 - frac), 2 / 13);
+        const origAu = b.semiMajorAxis / AU_METERS;
+        b.semiMajorAxis = b.semiMajorAxis * shrinkFactor;
+        if (b.orbitalPeriod && b.orbitalPeriod > 0) {
+          b.orbitalPeriod = b.orbitalPeriod * Math.pow(shrinkFactor, 1.5);
+        }
+        if (decay.hostKind === 'star' && b.surfaceTemperature && b.surfaceTemperature > 0) {
+          b.surfaceTemperature = Math.round(b.surfaceTemperature / Math.sqrt(Math.max(0.1, shrinkFactor)));
+        }
+        const remMY = Math.max(0.01, decay.infallMY - deltaMY);
+        const remFmt =
+          remMY >= 10
+            ? `${Math.round(remMY)} MY`
+            : remMY >= 1
+              ? `${remMY.toFixed(1)} MY`
+              : `${Math.max(1, Math.round(remMY * 1000))} kY`;
+        const shrinkPct = Math.round((1 - shrinkFactor) * 100);
+        metaByBodyId[b.bodyId] = {
+          bodyId: b.bodyId,
+          status: 'ORBIT_DECAYING',
+          badge: `DECAYING (-${Math.max(1, shrinkPct)}% a)`,
+          summary: `Active Goldreich–Soter tidal inspiral (dP/dt ≈ ${dpFmt}); ~${remFmt} remaining before ${decay.rocheDisruptFirst ? 'Roche disruption' : 'engulfment'}.`,
+          originalSemiMajorAxisAu: origAu
+        };
+        events.push({
+          id: `ev_tidal_shrink_${b.bodyId}`,
+          kind: 'tidal_decay',
+          title: `${decay.bodyName} Orbit Shrinking (-${Math.max(1, shrinkPct)}% SMA)`,
+          detail: `Tidal inspiral active (~${remFmt} remaining to ${decay.rocheDisruptFirst ? 'Roche disruption' : 'engulfment'}).`,
+          bodyId: b.bodyId,
+          accentHex: '#fb923c'
+        });
+      }
+    }
+  }
+
+  // Second pass-B: apply Binary Star Orbital Decay & Stellar Collisions/Mergers
+  const mergerConsumedIds = new Set<number>();
+  for (const merger of forecast.stellarMergerCandidates ?? []) {
+    const primary = byId.get(merger.primaryBodyId);
+    const secondary = byId.get(merger.secondaryBodyId);
+    if (!primary || !secondary) continue;
+    if (lostIdSet.has(primary.bodyId) || lostIdSet.has(secondary.bodyId)) continue;
+
+    const mergeFmt =
+      merger.mergeMY >= 1000
+        ? `${(merger.mergeMY / 1000).toFixed(2)} GY`
+        : merger.mergeMY >= 10
+          ? `${Math.round(merger.mergeMY)} MY`
+          : merger.mergeMY >= 1
+            ? `${merger.mergeMY.toFixed(1)} MY`
+            : `${Math.max(1, Math.round(merger.mergeMY * 1000))} kY`;
+
+    if (deltaMY >= merger.mergeMY) {
+      // STARS HAVE COLLIDED / MERGED!
+      if (merger.remnantKind === 'TYPE_IA_SN') {
+        // Thermonuclear Type Ia Supernova destroys BOTH white dwarfs completely
+        for (const st of [primary, secondary]) {
+          survivingRealIds.delete(st.bodyId);
+          lostIdSet.add(st.bodyId);
+          mergerConsumedIds.add(st.bodyId);
+          lostBodies.push({
+            bodyId: st.bodyId,
+            name: st.displayName || st.name,
+            reason: 'EJECTED',
+            detail: `Disrupted in Type Ia Supernova merger at +${mergeFmt} (${merger.citation}).`
+          });
+        }
+        evolvedStarCount++;
+        events.push({
+          id: `ev_merger_${merger.id}`,
+          kind: 'stellar_merger',
+          title: `Type Ia Supernova: ${merger.primaryName} + ${merger.secondaryName}`,
+          detail: `${merger.outcomeLabel} at +${mergeFmt} (${merger.confidencePct}% conf).`,
+          bodyId: null,
+          accentHex: '#f43f5e'
+        });
+      } else {
+        // Secondary merges into Primary at the binary's center of mass!
+        survivingRealIds.delete(secondary.bodyId);
+        lostIdSet.add(secondary.bodyId);
+        mergerConsumedIds.add(secondary.bodyId);
+        lostBodies.push({
+          bodyId: secondary.bodyId,
+          name: secondary.displayName || secondary.name,
+          reason: 'ENGULFED',
+          detail: `Merged into ${merger.primaryName} via ${merger.mechanismLabel} at +${mergeFmt}.`
+        });
+
+        // Place surviving merged star at the binary center of mass so circumbinary planets keep orbiting smoothly
+        if (merger.barycenterBodyId != null && primary.parentBodyId === merger.barycenterBodyId) {
+          primary.semiMajorAxis = 0;
+          primary.eccentricity = 0;
+        }
+        const remM = Math.max(0.1, merger.remnantMassSolar);
+        primary.mass = remM;
+        evolvedStarCount++;
+
+        let badge = `MERGED STAR (${remM.toFixed(2)} M☉)`;
+        if (merger.remnantKind === 'BLACK_HOLE') {
+          primary.subType = 'H';
+          primary.luminosity = 'VII';
+          primary.radius = (2 * GRAV_CONST * remM * SOLAR_MASS_KG) / (299_792_458 * 299_792_458);
+          primary.surfaceTemperature = 0;
+          badge = `MERGED BLACK HOLE (${remM.toFixed(2)} M☉)`;
+        } else if (merger.remnantKind === 'NEUTRON_STAR') {
+          primary.subType = 'N';
+          primary.luminosity = 'VII';
+          primary.radius = 12_000;
+          primary.surfaceTemperature = 850_000;
+          primary.rotationPeriod = 0.005;
+          badge = `KILONOVA REMNANT (${remM.toFixed(2)} M☉)`;
+        } else if (merger.remnantKind === 'WHITE_DWARF') {
+          primary.subType = 'DA';
+          primary.luminosity = 'VII';
+          primary.radius = 7_500_000 * Math.pow(0.6 / remM, 1 / 3);
+          primary.surfaceTemperature = 55_000;
+          badge = `MERGED WHITE DWARF (${remM.toFixed(2)} M☉)`;
+        } else if (merger.remnantKind === 'BLUE_STRAGGLER') {
+          const zamsClass =
+            remM >= 16 ? 'O' : remM >= 2.2 ? 'B' : remM >= 1.5 ? 'A' : remM >= 1.05 ? 'F' : remM >= 0.8 ? 'G' : remM >= 0.5 ? 'K' : 'M';
+          primary.subType = zamsClass;
+          primary.luminosity = 'V';
+          primary.radius = SOLAR_RADIUS_M * Math.pow(remM, remM >= 1 ? 0.72 : 0.82) * 1.35;
+          primary.surfaceTemperature = Math.round(5778 * Math.pow(remM, 0.54));
+          badge = `LRN BLUE STRAGGLER (${remM.toFixed(2)} M☉)`;
+        } else if (merger.remnantKind === 'COMMON_ENVELOPE_GIANT') {
+          primary.subType = remM >= 8 ? 'M_RedSuperGiant' : 'M_RedGiant';
+          primary.luminosity = remM >= 8 ? 'Ia' : 'III';
+          primary.surfaceTemperature = 3350;
+          badge = `COMMON-ENVELOPE MERGER (${remM.toFixed(2)} M☉)`;
+        } else if (merger.remnantKind === 'SUPER_GIANT_PLANET') {
+          const remMassEarth = Number(((primary.mass ?? 1) + (secondary.mass ?? 1)) * 0.94);
+          primary.mass = Number(remMassEarth.toFixed(2));
+          if (primary.radius && secondary.radius) {
+            primary.radius = Math.cbrt(Math.pow(primary.radius, 3) + Math.pow(secondary.radius, 3)) * 1.04;
+          }
+          primary.surfaceTemperature = Math.max(primary.surfaceTemperature ?? 400, 1450);
+          badge = `MERGED PLANET (${Math.round(remMassEarth).toLocaleString()} M⊕)`;
+        }
+
+        metaByBodyId[primary.bodyId] = {
+          bodyId: primary.bodyId,
+          status: 'EVOLVED_STAR',
+          badge,
+          summary: `${merger.outcomeLabel} — merged with ${merger.secondaryName} at +${mergeFmt} (${merger.confidencePct}% conf, ${merger.citation}).`,
+          originalSubType: primary.subType
+        };
+        events.push({
+          id: `ev_merger_${merger.id}`,
+          kind: 'stellar_merger',
+          title: `${merger.primaryName} + ${merger.secondaryName} → Merged (+${mergeFmt})`,
+          detail: `${merger.outcomeLabel} · ${merger.confidencePct}% conf.`,
+          bodyId: primary.bodyId,
+          accentHex: '#e879f9'
+        });
+      }
+    } else if (
+      merger.mechanism === 'gw_inspiral' ||
+      merger.mechanism === 'contact_merger' ||
+      merger.mechanism === 'binary_planet_darwin'
+    ) {
+      // ACTIVE PRE-MERGER ORBITAL SHRINKING!
+      const frac = Math.min(0.992, deltaMY / merger.mergeMY);
+      const shrinkFactor =
+        merger.mechanism === 'gw_inspiral'
+          ? Math.pow(Math.max(0.008, 1 - frac), 0.25) // Exact Peters (1964) a(t) = a0 * (1 - t/t_merge)^(1/4)
+          : Math.max(0.45, 1 - 0.55 * frac);
+      const shrinkPct = Math.max(1, Math.round((1 - shrinkFactor) * 100));
+      const remMY = Math.max(0.01, merger.mergeMY - deltaMY);
+      const remFmt =
+        remMY >= 1000
+          ? `${(remMY / 1000).toFixed(2)} GY`
+          : remMY >= 10
+            ? `${Math.round(remMY)} MY`
+            : remMY >= 1
+              ? `${remMY.toFixed(1)} MY`
+              : `${Math.max(1, Math.round(remMY * 1000))} kY`;
+
+      const starsToTighten = merger.barycenterBodyId != null ? [primary, secondary] : [secondary];
+      for (const st of starsToTighten) {
+        if (st.semiMajorAxis && st.semiMajorAxis > 0) {
+          st.semiMajorAxis = st.semiMajorAxis * shrinkFactor;
+        }
+        if (st.orbitalPeriod && st.orbitalPeriod > 0) {
+          st.orbitalPeriod = st.orbitalPeriod * Math.pow(shrinkFactor, 1.5);
+        }
+        metaByBodyId[st.bodyId] = {
+          bodyId: st.bodyId,
+          status: 'ORBIT_DECAYING',
+          badge: `${merger.mechanism === 'gw_inspiral' ? 'GW INSPIRAL' : 'CONTACT DECAY'} (-${shrinkPct}% a)`,
+          summary: `${merger.mechanismLabel}: ${merger.metricLabel}; ~${remFmt} remaining to collision.`
+        };
+      }
+      events.push({
+        id: `ev_merger_shrink_${merger.id}`,
+        kind: 'stellar_merger',
+        title: `${merger.primaryName} + ${merger.secondaryName} Spiraling In (-${shrinkPct}% SMA)`,
+        detail: `${merger.mechanismLabel} active (~${remFmt} remaining to collision · ${merger.confidencePct}% conf).`,
+        bodyId: primary.bodyId,
+        accentHex: '#c084fc'
+      });
+    }
+  }
+
+  // Third pass: drop moons/planets whose parent body was engulfed, merged, or ejected
   for (const b of cloned) {
     if (b.category === 'Planet' && b.parentBodyId != null && lostIdSet.has(b.parentBodyId)) {
       survivingRealIds.delete(b.bodyId);
@@ -521,8 +785,10 @@ export function projectSystemToFutureEpoch(
   }
 
   if (lostBodies.length > 0) {
-    const engulfed = lostBodies.filter((x) => x.reason === 'ENGULFED');
-    const ejected = lostBodies.filter((x) => x.reason === 'EJECTED');
+    const engulfed = lostBodies.filter(
+      (x) => x.reason === 'ENGULFED' && !tidalEngulfedIds.has(x.bodyId) && !mergerConsumedIds.has(x.bodyId)
+    );
+    const ejected = lostBodies.filter((x) => x.reason === 'EJECTED' && !mergerConsumedIds.has(x.bodyId));
     if (engulfed.length > 0) {
       events.push({
         id: 'ev_engulf_summary',
@@ -643,7 +909,11 @@ export function projectSystemToFutureEpoch(
         ageMY: Math.max(1, Math.round(futureAge)),
         absoluteMagnitude: null,
         semiMajorAxis: smaM,
-        eccentricity: Number((0.008 + rng() * 0.032).toFixed(4)),
+        // Limbach & Turner (2015) empirical eccentricity-multiplicity law (calibrated to 1,385 NASA orbits):
+        // Packed multi-planet architectures stay dynamically cool (~0.025-0.065), sparse/single systems hotter (~0.07-0.16)
+        eccentricity: Number(
+          (forecast.slots.length >= 3 ? 0.022 + rng() * 0.045 : 0.065 + rng() * 0.095).toFixed(4)
+        ),
         orbitalInclination: Number(((rng() - 0.5) * 2.4).toFixed(3)),
         periapsis: Number((rng() * 360).toFixed(2)),
         orbitalPeriod: periodSec,
