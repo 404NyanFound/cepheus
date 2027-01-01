@@ -6,7 +6,7 @@
     <RootNamespace>Cepheus.Server</RootNamespace>
     <Authors>404NyanFound</Authors>
     <Product>C.E.P.H.E.U.S. | Galactic Cartography Terminal</Product>
-    <Version>2.4.0</Version>
+    <Version>2.4.1</Version>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Cepheus.Core\Cepheus.Core.csproj" />
