@@ -3,17 +3,17 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
-using EdGps.Core.Data;
-using EdGps.Core.Formatting;
-using EdGps.Core.Journal;
-using EdGps.Core.Models;
-using EdGps.Core.Services;
-using EdGps.Server.Hubs;
+using Cepheus.Core.Data;
+using Cepheus.Core.Formatting;
+using Cepheus.Core.Journal;
+using Cepheus.Core.Models;
+using Cepheus.Core.Services;
+using Cepheus.Server.Hubs;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.FileProviders;
 
-namespace EdGps.Server;
+namespace Cepheus.Server;
 
 public sealed record NotesUpdateRequest(string Notes);
 public sealed record EdsmTestRequest(string CommanderName, string ApiKey);
@@ -59,6 +59,8 @@ public sealed record DiscordWebhookTestRequest(
     string? FileName = null);
 public sealed record EdsmBulkRequest(bool AutoTrilaterateAfter);
 public sealed record PullAnchorsRequest(int? Count, double? NearX, double? NearY, double? NearZ);
+public sealed record StorageDirectoryRequest(string TargetDirectory, bool CopyExistingData = true);
+internal sealed record StoragePointerConfig(string? DataDirectory);
 
 public sealed class TerminalServerHost : IAsyncDisposable
 {
@@ -98,9 +100,17 @@ public sealed class TerminalServerHost : IAsyncDisposable
         string? databasePath = null,
         string? staticAssetsPath = null,
         int? preferredPort = null,
+        Func<string?, Task<string?>>? pickFolderHandler = null,
         CancellationToken ct = default)
     {
-        var dbPath = databasePath ?? GetDefaultDatabasePath();
+        EnsureLegacyStorageMigrated();
+        var activeDataDir = !string.IsNullOrWhiteSpace(databasePath)
+            ? (Path.GetDirectoryName(Path.GetFullPath(databasePath)) ?? GetDefaultDataDirectory())
+            : GetConfiguredDataDirectory();
+        Directory.CreateDirectory(activeDataDir);
+        var shipsOverrideDir = Path.Combine(activeDataDir, "models", "ships");
+        Directory.CreateDirectory(shipsOverrideDir);
+        var dbPath = databasePath ?? ResolveDatabaseFilePath(activeDataDir);
         var db = new CartographyDatabase(dbPath);
         var settings = db.GetSettings();
         var port = FindAvailablePort(preferredPort ?? settings.ServerPort);
@@ -441,18 +451,30 @@ public sealed class TerminalServerHost : IAsyncDisposable
             _ = hub.Clients.All.SendAsync("DiscordStatusUpdated", new { connected, message = msg });
         };
 
-        MapEndpoints(app, baseUrl, db, sync, edsm, spansh, eddn, twitch, discord, hub, () => latestIntegrity, r => latestIntegrity = r, v => activeView = v);
+        MapEndpoints(app, baseUrl, db, sync, edsm, spansh, eddn, twitch, discord, hub, () => latestIntegrity, r => latestIntegrity = r, v => activeView = v, activeDataDir, dbPath, pickFolderHandler);
         app.MapHub<TerminalHub>("/hub/terminal");
 
-        // Resolve built React UI static files
+        // Resolve built React UI static files & persistent user drop-in ship models directory
+        var contentTypes = new FileExtensionContentTypeProvider();
+        contentTypes.Mappings[".glb"] = "model/gltf-binary";
+        contentTypes.Mappings[".gltf"] = "model/gltf+json";
+        contentTypes.Mappings[".stl"] = "model/stl";
+
+        // Serve custom drop-in ship models from <DataDir>\models\ships\ ahead of bundled wwwroot so user models survive upgrades!
+        if (Directory.Exists(shipsOverrideDir))
+        {
+            app.UseStaticFiles(new StaticFileOptions
+            {
+                FileProvider = new PhysicalFileProvider(shipsOverrideDir),
+                RequestPath = "/models/ships",
+                ContentTypeProvider = contentTypes
+            });
+        }
+
         var wwwroot = ResolveStaticAssetsPath(staticAssetsPath);
         if (wwwroot is not null && Directory.Exists(wwwroot))
         {
             var provider = new PhysicalFileProvider(wwwroot);
-            var contentTypes = new FileExtensionContentTypeProvider();
-            contentTypes.Mappings[".glb"] = "model/gltf-binary";
-            contentTypes.Mappings[".gltf"] = "model/gltf+json";
-            contentTypes.Mappings[".stl"] = "model/stl";
             app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = provider });
             app.UseStaticFiles(new StaticFileOptions
             {
@@ -598,7 +620,10 @@ public sealed class TerminalServerHost : IAsyncDisposable
         IHubContext<TerminalHub> hub,
         Func<ArchiveIntegrityReport> getIntegrity,
         Action<ArchiveIntegrityReport> setIntegrity,
-        Action<ActiveViewSnapshot?> setActiveView)
+        Action<ActiveViewSnapshot?> setActiveView,
+        string activeDataDir,
+        string dbPath,
+        Func<string?, Task<string?>>? pickFolderHandler)
     {
         const string MaskedSentinel = "__MASKED__";
 
@@ -886,9 +911,7 @@ public sealed class TerminalServerHost : IAsyncDisposable
 
             var thumbWebpBytes = TryDecodeDataUrlBase64(req.ThumbnailWebpBase64);
 
-            var snapDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "EdGPS", "Snapshots");
+            var snapDir = Path.Combine(activeDataDir, "Snapshots");
             Directory.CreateDirectory(snapDir);
 
             var slugBase = string.IsNullOrWhiteSpace(req.BodyName) ? req.SystemName : req.BodyName;
@@ -992,9 +1015,18 @@ public sealed class TerminalServerHost : IAsyncDisposable
                 ephemeralFullPlates.TryRemove(id, out _);
             }
             var snap = db.GetCartoSnapshotById(id, uppercaseSuffixes: true);
-            if (snap is null || !File.Exists(snap.FilePath))
+            if (snap is null)
                 return Results.NotFound();
-            return Results.File(snap.FilePath, GetSnapshotMime(snap.FilePath));
+            var resolvedPath = snap.FilePath;
+            if (!File.Exists(resolvedPath))
+            {
+                var movedCandidate = Path.Combine(activeDataDir, "Snapshots", Path.GetFileName(resolvedPath));
+                if (File.Exists(movedCandidate))
+                    resolvedPath = movedCandidate;
+                else
+                    return Results.NotFound();
+            }
+            return Results.File(resolvedPath, GetSnapshotMime(resolvedPath));
         });
 
         // Stream View calls this once a queued plate finishes its 10s display so full PNG is immediately freed from RAM
@@ -1065,8 +1097,7 @@ public sealed class TerminalServerHost : IAsyncDisposable
 
             var oldPath = snap.FilePath;
             long oldBytes = File.Exists(oldPath) ? new FileInfo(oldPath).Length : 0;
-            var snapDir = Path.GetDirectoryName(oldPath)
-                ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EdGPS", "Snapshots");
+            var snapDir = Path.Combine(activeDataDir, "Snapshots");
             Directory.CreateDirectory(snapDir);
             var baseName = Path.GetFileNameWithoutExtension(oldPath);
             var newPath = Path.Combine(snapDir, $"{baseName}.webp");
@@ -1154,11 +1185,198 @@ public sealed class TerminalServerHost : IAsyncDisposable
 
         app.MapPost("/api/archive/backup", async () =>
         {
-            var backupDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "EdGPS", "Backups");
+            var backupDir = Path.Combine(activeDataDir, "Backups");
             var (filePath, sizeBytes) = await db.CreateOnlineBackupAsync(backupDir);
             return Results.Ok(new { filePath, sizeBytes, message = $"Backup saved ({sizeBytes / 1024.0:N0} KB): {filePath}" });
+        });
+
+        app.MapGet("/api/storage/info", () =>
+        {
+            var defaultDir = GetDefaultDataDirectory();
+            var configuredDir = GetConfiguredDataDirectory();
+            var dbFileSize = File.Exists(dbPath) ? new FileInfo(dbPath).Length : 0L;
+            var restartRequired = !string.Equals(
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(configuredDir)),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(activeDataDir)),
+                StringComparison.OrdinalIgnoreCase);
+
+            return Results.Ok(new
+            {
+                currentDirectory = activeDataDir,
+                configuredDirectory = configuredDir,
+                defaultDirectory = defaultDir,
+                isCustom = !string.Equals(
+                    Path.TrimEndingDirectorySeparator(Path.GetFullPath(configuredDir)),
+                    Path.TrimEndingDirectorySeparator(Path.GetFullPath(defaultDir)),
+                    StringComparison.OrdinalIgnoreCase),
+                databasePath = dbPath,
+                databaseSizeBytes = dbFileSize,
+                snapshotsDirectory = Path.Combine(activeDataDir, "Snapshots"),
+                backupsDirectory = Path.Combine(activeDataDir, "Backups"),
+                shipsDirectory = Path.Combine(activeDataDir, "models", "ships"),
+                restartRequired,
+                canBrowse = pickFolderHandler is not null
+            });
+        });
+
+        app.MapPost("/api/storage/open", (string? sub) =>
+        {
+            var target = (sub ?? string.Empty).Trim().ToLowerInvariant() switch
+            {
+                "snapshots" => Path.Combine(activeDataDir, "Snapshots"),
+                "backups" => Path.Combine(activeDataDir, "Backups"),
+                "ships" => Path.Combine(activeDataDir, "models", "ships"),
+                "configured" => GetConfiguredDataDirectory(),
+                _ => activeDataDir
+            };
+            try
+            {
+                Directory.CreateDirectory(target);
+                Process.Start(new ProcessStartInfo("explorer.exe", $"\"{target}\"") { UseShellExecute = true });
+                return Results.Ok(new { ok = true, folderPath = target });
+            }
+            catch (Exception ex)
+            {
+                return Results.Ok(new { ok = false, folderPath = target, message = ex.Message });
+            }
+        });
+
+        app.MapPost("/api/storage/pick-folder", async () =>
+        {
+            if (pickFolderHandler is null)
+                return Results.Ok(new { supported = false, selectedPath = (string?)null });
+
+            try
+            {
+                var chosen = await pickFolderHandler(GetConfiguredDataDirectory());
+                return Results.Ok(new { supported = true, selectedPath = chosen });
+            }
+            catch (Exception ex)
+            {
+                return Results.Ok(new { supported = true, selectedPath = (string?)null, message = ex.Message });
+            }
+        });
+
+        app.MapPost("/api/storage/directory", async (StorageDirectoryRequest req, CancellationToken reqCt) =>
+        {
+            var raw = (req.TargetDirectory ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(raw))
+                return Results.BadRequest(new { ok = false, message = "Target directory cannot be empty." });
+
+            string fullTarget;
+            try
+            {
+                fullTarget = Path.TrimEndingDirectorySeparator(Path.GetFullPath(raw));
+                if (!Path.IsPathRooted(fullTarget))
+                    return Results.BadRequest(new { ok = false, message = "Please enter an absolute folder path (e.g. D:\\CepheusData)." });
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { ok = false, message = $"Invalid path: {ex.Message}" });
+            }
+
+            try
+            {
+                Directory.CreateDirectory(fullTarget);
+                // Verify write permissions with a temporary probe file
+                var probeFile = Path.Combine(fullTarget, $".cepheus_write_test_{Guid.NewGuid():N}.tmp");
+                await File.WriteAllTextAsync(probeFile, "ok", reqCt);
+                File.Delete(probeFile);
+            }
+            catch (Exception ex)
+            {
+                return Results.BadRequest(new { ok = false, message = $"Folder is not writable: {ex.Message}" });
+            }
+
+            var currentFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(activeDataDir));
+            var defaultFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(GetDefaultDataDirectory()));
+            var sameAsActive = string.Equals(fullTarget, currentFull, StringComparison.OrdinalIgnoreCase);
+
+            int copiedFiles = 0;
+            bool copiedDb = false;
+
+            if (!sameAsActive && req.CopyExistingData)
+            {
+                try
+                {
+                    var destDb = Path.Combine(fullTarget, "cepheus.db");
+                    if (File.Exists(destDb))
+                    {
+                        // Preserve any pre-existing database in the destination before copying
+                        var prevStamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                        File.Move(destDb, Path.Combine(fullTarget, $"cepheus.prev-{prevStamp}.db"));
+                    }
+                    await db.CreateOnlineBackupToFileAsync(destDb, reqCt);
+                    copiedDb = true;
+                    copiedFiles++;
+
+                    foreach (var subDirRel in new[] { "Snapshots", "Backups", Path.Combine("models", "ships") })
+                    {
+                        var srcSub = Path.Combine(activeDataDir, subDirRel);
+                        if (!Directory.Exists(srcSub)) continue;
+                        var dstSub = Path.Combine(fullTarget, subDirRel);
+                        Directory.CreateDirectory(dstSub);
+                        foreach (var srcFile in Directory.EnumerateFiles(srcSub, "*", SearchOption.TopDirectoryOnly))
+                        {
+                            var dstFile = Path.Combine(dstSub, Path.GetFileName(srcFile));
+                            if (!File.Exists(dstFile))
+                            {
+                                File.Copy(srcFile, dstFile, overwrite: false);
+                                copiedFiles++;
+                            }
+                        }
+                    }
+
+                    // Rewrite CartoSnapshots.FilePath rows inside the migrated DB so Discord reposts,
+                    // Atlas thumbnails, and deletions all point directly at the new Snapshots folder!
+                    CartographyDatabase.RewriteSnapshotPathsInFile(destDb, Path.Combine(fullTarget, "Snapshots"));
+                }
+                catch (Exception ex)
+                {
+                    return Results.BadRequest(new { ok = false, message = $"Failed copying data to new folder: {ex.Message}" });
+                }
+            }
+
+            var isDefaultTarget = string.Equals(fullTarget, defaultFull, StringComparison.OrdinalIgnoreCase);
+            SaveConfiguredDataDirectory(isDefaultTarget ? null : fullTarget);
+
+            var msg = sameAsActive
+                ? $"Data directory confirmed: {fullTarget}"
+                : copiedDb
+                    ? $"Copied database & {Math.Max(0, copiedFiles - 1)} file(s) to {fullTarget}. Restart C.E.P.H.E.U.S. to switch active storage."
+                    : $"Storage pointer updated to {fullTarget}. Restart C.E.P.H.E.U.S. to load from the new directory.";
+
+            return Results.Ok(new
+            {
+                ok = true,
+                currentDirectory = activeDataDir,
+                configuredDirectory = fullTarget,
+                defaultDirectory = defaultFull,
+                isCustom = !isDefaultTarget,
+                restartRequired = !sameAsActive,
+                copiedFiles,
+                message = msg
+            });
+        });
+
+        app.MapPost("/api/storage/reset", () =>
+        {
+            var defaultFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(GetDefaultDataDirectory()));
+            var currentFull = Path.TrimEndingDirectorySeparator(Path.GetFullPath(activeDataDir));
+            SaveConfiguredDataDirectory(null);
+            var restartRequired = !string.Equals(defaultFull, currentFull, StringComparison.OrdinalIgnoreCase);
+            return Results.Ok(new
+            {
+                ok = true,
+                currentDirectory = activeDataDir,
+                configuredDirectory = defaultFull,
+                defaultDirectory = defaultFull,
+                isCustom = false,
+                restartRequired,
+                message = restartRequired
+                    ? $"Reset storage pointer to default ({defaultFull}). Restart C.E.P.H.E.U.S. to switch back."
+                    : $"Already using the default data directory ({defaultFull})."
+            });
         });
 
         app.MapGet("/api/archive/export-csv", () =>
@@ -2351,10 +2569,136 @@ public sealed class TerminalServerHost : IAsyncDisposable
         };
     }
 
-    private static string GetDefaultDatabasePath()
+    private static string GetDefaultDataDirectory()
     {
         var appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Path.Combine(appData, "EdGPS", "edgps.db");
+        return Path.Combine(appData, "Cepheus");
+    }
+
+    private static string ResolveDatabaseFilePath(string dataDir)
+    {
+        var canonical = Path.Combine(dataDir, "cepheus.db");
+        if (File.Exists(canonical)) return canonical;
+        // Graceful fallback if pointing at an older pre-rename archive directory
+        var legacy = Path.Combine(dataDir, "edgps.db");
+        if (File.Exists(legacy))
+        {
+            try
+            {
+                File.Copy(legacy, canonical, overwrite: false);
+                foreach (var suffix in new[] { "-wal", "-shm" })
+                {
+                    if (File.Exists(legacy + suffix) && !File.Exists(canonical + suffix))
+                        File.Copy(legacy + suffix, canonical + suffix, overwrite: false);
+                }
+                return canonical;
+            }
+            catch
+            {
+                return legacy;
+            }
+        }
+        return canonical;
+    }
+
+    /// <summary>
+    /// One-time non-destructive upgrade migration from legacy %LOCALAPPDATA%\EdGPS to %LOCALAPPDATA%\Cepheus.
+    /// Runs only when the new Cepheus folder does not yet contain cepheus.db or storage.json.
+    /// </summary>
+    private static void EnsureLegacyStorageMigrated()
+    {
+        try
+        {
+            var appData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var newDir = Path.Combine(appData, "Cepheus");
+            var newDb = Path.Combine(newDir, "cepheus.db");
+            var newCfg = Path.Combine(newDir, "storage.json");
+            if (File.Exists(newDb) || File.Exists(newCfg)) return;
+
+            var legacyDir = Path.Combine(appData, "EdGPS");
+            if (!Directory.Exists(legacyDir)) return;
+
+            Directory.CreateDirectory(newDir);
+
+            var legacyCfg = Path.Combine(legacyDir, "storage.json");
+            if (File.Exists(legacyCfg))
+            {
+                File.Copy(legacyCfg, newCfg, overwrite: false);
+                return;
+            }
+
+            var legacyDb = Path.Combine(legacyDir, "edgps.db");
+            if (!File.Exists(legacyDb)) return;
+
+            File.Copy(legacyDb, newDb, overwrite: false);
+            foreach (var suffix in new[] { "-wal", "-shm" })
+            {
+                if (File.Exists(legacyDb + suffix) && !File.Exists(newDb + suffix))
+                    File.Copy(legacyDb + suffix, newDb + suffix, overwrite: false);
+            }
+
+            foreach (var subDirRel in new[] { "Snapshots", "Backups", Path.Combine("models", "ships") })
+            {
+                var srcSub = Path.Combine(legacyDir, subDirRel);
+                if (!Directory.Exists(srcSub)) continue;
+                var dstSub = Path.Combine(newDir, subDirRel);
+                Directory.CreateDirectory(dstSub);
+                foreach (var srcFile in Directory.EnumerateFiles(srcSub, "*", SearchOption.TopDirectoryOnly))
+                {
+                    var dstFile = Path.Combine(dstSub, Path.GetFileName(srcFile));
+                    if (!File.Exists(dstFile))
+                        File.Copy(srcFile, dstFile, overwrite: false);
+                }
+            }
+
+            CartographyDatabase.RewriteSnapshotPathsInFile(newDb, Path.Combine(newDir, "Snapshots"));
+        }
+        catch { }
+    }
+
+    private static string GetStorageConfigPath()
+        => Path.Combine(GetDefaultDataDirectory(), "storage.json");
+
+    public static string GetConfiguredDataDirectory()
+    {
+        var defaultDir = GetDefaultDataDirectory();
+        try
+        {
+            var cfgPath = GetStorageConfigPath();
+            if (File.Exists(cfgPath))
+            {
+                var json = File.ReadAllText(cfgPath);
+                var cfg = System.Text.Json.JsonSerializer.Deserialize<StoragePointerConfig>(
+                    json,
+                    new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                if (!string.IsNullOrWhiteSpace(cfg?.DataDirectory))
+                {
+                    var candidate = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cfg.DataDirectory.Trim()));
+                    if (Path.IsPathRooted(candidate))
+                        return candidate;
+                }
+            }
+        }
+        catch { }
+        return defaultDir;
+    }
+
+    private static void SaveConfiguredDataDirectory(string? targetDirectory)
+    {
+        var cfgPath = GetStorageConfigPath();
+        if (string.IsNullOrWhiteSpace(targetDirectory))
+        {
+            if (File.Exists(cfgPath))
+            {
+                try { File.Delete(cfgPath); } catch { }
+            }
+            return;
+        }
+        Directory.CreateDirectory(GetDefaultDataDirectory());
+        var payload = System.Text.Json.JsonSerializer.Serialize(
+            new StoragePointerConfig(Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetDirectory))),
+            new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+        File.WriteAllText(cfgPath, payload);
     }
 
     private static string? ResolveStaticAssetsPath(string? overridePath)
@@ -2366,8 +2710,8 @@ public sealed class TerminalServerHost : IAsyncDisposable
         {
             Path.Combine(AppContext.BaseDirectory, "wwwroot"),
             Path.Combine(Directory.GetCurrentDirectory(), "wwwroot"),
-            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "edgps-ui", "dist")),
-            Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "src", "edgps-ui", "dist"))
+            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "cepheus-ui", "dist")),
+            Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "src", "cepheus-ui", "dist"))
         };
 
         return candidates.FirstOrDefault(Directory.Exists);

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Cpu,
+  FolderOpen,
   Globe,
   HardDrive,
   Hash,
@@ -179,6 +180,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [backupFolder, setBackupFolder] = useState('');
   const [backupStatus, setBackupStatus] = useState<string | null>(null);
   const [archiveExportStatus, setArchiveExportStatus] = useState<string | null>(null);
+  const [storageInfo, setStorageInfo] = useState<{
+    currentDirectory: string;
+    configuredDirectory: string;
+    defaultDirectory: string;
+    isCustom: boolean;
+    databasePath: string;
+    databaseSizeBytes: number;
+    snapshotsDirectory: string;
+    backupsDirectory: string;
+    shipsDirectory: string;
+    restartRequired: boolean;
+    canBrowse: boolean;
+  } | null>(null);
+  const [storageDirInput, setStorageDirInput] = useState('');
+  const [storageCopyExisting, setStorageCopyExisting] = useState(true);
+  const [storageBusy, setStorageBusy] = useState(false);
+  const [storageFeedback, setStorageFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (tab !== 'archive') return;
+    let alive = true;
+    void api.getStorageInfo()
+      .then(info => {
+        if (!alive) return;
+        setStorageInfo(info);
+        setStorageDirInput(prev => prev || info.configuredDirectory);
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [tab]);
   const [twitchFeedback, setTwitchFeedback] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
 
@@ -769,6 +800,183 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {tab === 'archive' && (
             <>
+              {/* Data Storage Directory Configuration */}
+              <div className="p-4 rounded border bg-white/[0.025] space-y-3" style={{ borderColor: 'var(--t-border-subtle)' }}>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-white">DATA STORAGE DIRECTORY</span>
+                      {storageInfo && (
+                        <span
+                          className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase border"
+                          style={{
+                            borderColor: storageInfo.isCustom ? 'rgba(56,189,248,0.45)' : 'var(--t-border-subtle)',
+                            color: storageInfo.isCustom ? '#7dd3fc' : '#a1a1aa',
+                            background: storageInfo.isCustom ? 'rgba(56,189,248,0.10)' : 'rgba(255,255,255,0.03)'
+                          }}
+                        >
+                          {storageInfo.isCustom ? 'CUSTOM PATH' : 'DEFAULT'}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-zinc-400 mt-0.5">
+                      Stores your SQLite archive (<code className="text-zinc-200">cepheus.db</code>
+                      {storageInfo && storageInfo.databaseSizeBytes > 0
+                        ? ` · ${(storageInfo.databaseSizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                        : ''}
+                      ), Atlas thumbnails (<code className="text-zinc-200">Snapshots\</code>), backups (<code className="text-zinc-200">Backups\</code>), and drop-in 3D ships (<code className="text-zinc-200">models\ships\</code>).
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const res = await api.openStorageFolder();
+                          if (!res.ok) setStorageFeedback({ ok: false, text: res.message || 'Could not open folder.' });
+                        } catch (e: any) {
+                          setStorageFeedback({ ok: false, text: e.message || 'Could not open folder.' });
+                        }
+                      }}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded border font-bold cursor-pointer text-white hover:bg-white/10"
+                      style={{ borderColor: 'var(--t-border-white)' }}
+                      title="Open active data storage directory in Windows Explorer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      OPEN FOLDER
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void api.openStorageFolder('snapshots').catch(() => {})}
+                      className="px-2 py-1.5 rounded border text-[11px] font-bold cursor-pointer text-zinc-300 hover:bg-white/10"
+                      style={{ borderColor: 'var(--t-border-subtle)' }}
+                      title="Open Atlas Snapshots subfolder"
+                    >
+                      SNAPSHOTS
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void api.openStorageFolder('backups').catch(() => {})}
+                      className="px-2 py-1.5 rounded border text-[11px] font-bold cursor-pointer text-zinc-300 hover:bg-white/10"
+                      style={{ borderColor: 'var(--t-border-subtle)' }}
+                      title="Open SQLite Backups subfolder"
+                    >
+                      BACKUPS
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void api.openStorageFolder('ships').catch(() => {})}
+                      className="px-2 py-1.5 rounded border text-[11px] font-bold cursor-pointer text-zinc-300 hover:bg-white/10"
+                      style={{ borderColor: 'var(--t-border-subtle)' }}
+                      title="Open custom drop-in 3D Ship Models folder (models\\ships)"
+                    >
+                      SHIPS
+                    </button>
+                  </div>
+                </div>
+
+                {storageInfo && (
+                  <div className="text-[11px] text-zinc-400 break-all">
+                    ACTIVE NOW: <code className="text-zinc-200">{storageInfo.currentDirectory}</code>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    value={storageDirInput}
+                    onChange={e => setStorageDirInput(e.target.value)}
+                    placeholder={storageInfo?.defaultDirectory ?? 'e.g. D:\\CepheusData'}
+                    className="flex-1 min-w-[220px] px-2.5 py-1.5 rounded border bg-black text-white outline-none font-mono text-[11px]"
+                    style={{ borderColor: 'var(--t-border-subtle)' }}
+                  />
+                  {storageInfo?.canBrowse && (
+                    <button
+                      type="button"
+                      disabled={storageBusy}
+                      onClick={async () => {
+                        try {
+                          const res = await api.pickStorageFolder();
+                          if (res.selectedPath) setStorageDirInput(res.selectedPath);
+                        } catch { /* ignore cancel */ }
+                      }}
+                      className="px-3 py-1.5 rounded border font-bold cursor-pointer text-zinc-200 hover:bg-white/10 disabled:opacity-50"
+                      style={{ borderColor: 'var(--t-border-white)' }}
+                    >
+                      BROWSE...
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={storageBusy || !storageDirInput.trim()}
+                    onClick={async () => {
+                      setStorageBusy(true);
+                      setStorageFeedback({ ok: true, text: storageCopyExisting ? 'Copying database & files safely to target folder...' : 'Updating data directory...' });
+                      try {
+                        const res = await api.setStorageDirectory(storageDirInput.trim(), storageCopyExisting);
+                        setStorageFeedback({ ok: res.ok, text: res.message });
+                        const refreshed = await api.getStorageInfo();
+                        setStorageInfo(refreshed);
+                        setStorageDirInput(refreshed.configuredDirectory);
+                      } catch (e: any) {
+                        setStorageFeedback({ ok: false, text: e.message || 'Failed to update data directory.' });
+                      } finally {
+                        setStorageBusy(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded font-bold cursor-pointer text-white disabled:opacity-50"
+                    style={{ background: 'var(--t-accent)' }}
+                  >
+                    {storageBusy ? 'APPLYING...' : 'APPLY DIRECTORY'}
+                  </button>
+                  {storageInfo?.isCustom && (
+                    <button
+                      type="button"
+                      disabled={storageBusy}
+                      onClick={async () => {
+                        setStorageBusy(true);
+                        try {
+                          const res = await api.resetStorageDirectory();
+                          setStorageFeedback({ ok: res.ok, text: res.message });
+                          const refreshed = await api.getStorageInfo();
+                          setStorageInfo(refreshed);
+                          setStorageDirInput(refreshed.configuredDirectory);
+                        } catch (e: any) {
+                          setStorageFeedback({ ok: false, text: e.message || 'Failed to reset directory.' });
+                        } finally {
+                          setStorageBusy(false);
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded border font-bold cursor-pointer text-zinc-300 hover:bg-white/10 disabled:opacity-50"
+                      style={{ borderColor: 'var(--t-border-subtle)' }}
+                    >
+                      RESET DEFAULT
+                    </button>
+                  )}
+                </div>
+
+                <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={storageCopyExisting}
+                    onChange={e => setStorageCopyExisting(e.target.checked)}
+                    className="accent-red-500"
+                  />
+                  <span>Copy existing database, snapshots, backups &amp; custom ship models safely into the new folder (existing files are never deleted)</span>
+                </label>
+
+                {storageInfo?.restartRequired && (
+                  <div className="px-3 py-2 rounded border text-[11px] text-amber-200 bg-amber-500/10" style={{ borderColor: 'rgba(245,158,11,0.45)' }}>
+                    <strong>Restart required:</strong> C.E.P.H.E.U.S. will load from <code className="text-white">{storageInfo.configuredDirectory}</code> on next launch.
+                  </div>
+                )}
+
+                {storageFeedback && (
+                  <div className={`text-[11px] break-all ${storageFeedback.ok ? 'text-emerald-300' : 'text-red-400'}`}>
+                    {storageFeedback.text}
+                  </div>
+                )}
+              </div>
+
               {/* SQLite Archive Actions */}
               <div className="p-4 rounded border bg-white/[0.025] space-y-3" style={{ borderColor: 'var(--t-border-subtle)' }}>
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -831,7 +1039,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div>
                       <div className="text-zinc-200 font-bold">ARCHIVE BACKUP &amp; PORTABLE CSV EXPORT</div>
                       <div className="text-[11px] text-zinc-400">
-                        Creates a safe online SQLite snapshot (<code className="text-white">%LOCALAPPDATA%\EdGPS\Backups</code>) or exports all systems &amp; discoveries to CSV.
+                        Creates a safe online SQLite snapshot (<code className="text-white">{storageInfo?.backupsDirectory ?? '%LOCALAPPDATA%\\Cepheus\\Backups'}</code>) or exports all systems &amp; discoveries to CSV.
                       </div>
                     </div>
                     <div className="flex items-center gap-2">

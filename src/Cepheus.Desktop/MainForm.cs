@@ -1,10 +1,10 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using EdGps.Server;
+using Cepheus.Server;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-namespace EdGps.Desktop;
+namespace Cepheus.Desktop;
 
 public sealed partial class MainForm : Form
 {
@@ -56,11 +56,36 @@ public sealed partial class MainForm : Form
     {
         try
         {
-            _serverHost = await TerminalServerHost.StartAsync();
+            _serverHost = await TerminalServerHost.StartAsync(
+                pickFolderHandler: initialDir =>
+                {
+                    var tcs = new TaskCompletionSource<string?>();
+                    BeginInvoke(() =>
+                    {
+                        try
+                        {
+                            using var dlg = new FolderBrowserDialog
+                            {
+                                Description = "Select C.E.P.H.E.U.S. Data Storage Directory",
+                                UseDescriptionForTitle = true,
+                                ShowNewFolderButton = true
+                            };
+                            if (!string.IsNullOrWhiteSpace(initialDir) && Directory.Exists(initialDir))
+                                dlg.InitialDirectory = initialDir;
+
+                            tcs.TrySetResult(dlg.ShowDialog(this) == DialogResult.OK ? dlg.SelectedPath : null);
+                        }
+                        catch
+                        {
+                            tcs.TrySetResult(null);
+                        }
+                    });
+                    return tcs.Task;
+                });
 
             var userDataFolder = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "EdGPS", "WebView2Cache");
+                "Cepheus", "WebView2Cache");
             Directory.CreateDirectory(userDataFolder);
 
             var options = new CoreWebView2EnvironmentOptions
@@ -95,8 +120,8 @@ public sealed partial class MainForm : Form
         catch (Exception ex)
         {
             MessageBox.Show(
-                $"Failed to initialize EdGPS Cartography Terminal:\n\n{ex.Message}",
-                "EdGPS Startup Error",
+                $"Failed to initialize C.E.P.H.E.U.S. Cartography Terminal:\n\n{ex.Message}",
+                "C.E.P.H.E.U.S. Startup Error",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
         }

@@ -1,9 +1,9 @@
 using System.Globalization;
-using EdGps.Core.Formatting;
-using EdGps.Core.Models;
+using Cepheus.Core.Formatting;
+using Cepheus.Core.Models;
 using Microsoft.Data.Sqlite;
 
-namespace EdGps.Core.Data;
+namespace Cepheus.Core.Data;
 
 public sealed partial class CartographyDatabase
 {
@@ -1179,6 +1179,18 @@ public sealed partial class CartographyDatabase
         Directory.CreateDirectory(backupDirectory);
         var fileName = $"Cepheus-Backup-{DateTime.Now:yyyyMMdd-HHmmss}.db";
         var destPath = Path.Combine(backupDirectory, fileName);
+        var len = await CreateOnlineBackupToFileAsync(destPath, ct);
+        return (destPath, len);
+    }
+
+    public async Task<long> CreateOnlineBackupToFileAsync(string destPath, CancellationToken ct = default)
+    {
+        var dir = Path.GetDirectoryName(destPath);
+        if (!string.IsNullOrWhiteSpace(dir))
+            Directory.CreateDirectory(dir);
+
+        if (File.Exists(destPath))
+            File.Delete(destPath);
 
         await _writeLock.WaitAsync(ct);
         try
@@ -1194,8 +1206,49 @@ public sealed partial class CartographyDatabase
             _writeLock.Release();
         }
 
-        var len = new FileInfo(destPath).Length;
-        return (destPath, len);
+        return new FileInfo(destPath).Length;
+    }
+
+    /// <summary>
+    /// Updates stored CartoSnapshots.FilePath entries inside a migrated database copy
+    /// so Atlas viewing, Discord re-posting, and deletion all point cleanly to the new Snapshots folder.
+    /// </summary>
+    public static int RewriteSnapshotPathsInFile(string targetDbPath, string newSnapshotsDir)
+    {
+        if (!File.Exists(targetDbPath)) return 0;
+        using var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={targetDbPath};Pooling=False");
+        conn.Open();
+        using var tx = conn.BeginTransaction();
+        var updates = new List<(long Id, string NewPath)>();
+        using (var sel = conn.CreateCommand())
+        {
+            sel.Transaction = tx;
+            sel.CommandText = "SELECT Id, FilePath FROM CartoSnapshots WHERE FilePath IS NOT NULL AND FilePath != '';";
+            using var r = sel.ExecuteReader();
+            while (r.Read())
+            {
+                var id = r.GetInt64(0);
+                var oldPath = r.GetString(1);
+                var fileName = Path.GetFileName(oldPath);
+                if (!string.IsNullOrWhiteSpace(fileName))
+                    updates.Add((id, Path.Combine(newSnapshotsDir, fileName)));
+            }
+        }
+        using (var upd = conn.CreateCommand())
+        {
+            upd.Transaction = tx;
+            upd.CommandText = "UPDATE CartoSnapshots SET FilePath = $p WHERE Id = $id;";
+            var pPath = upd.Parameters.Add("$p", Microsoft.Data.Sqlite.SqliteType.Text);
+            var pId = upd.Parameters.Add("$id", Microsoft.Data.Sqlite.SqliteType.Integer);
+            foreach (var (id, newPath) in updates)
+            {
+                pPath.Value = newPath;
+                pId.Value = id;
+                upd.ExecuteNonQuery();
+            }
+        }
+        tx.Commit();
+        return updates.Count;
     }
 
     public string ExportDiscoveriesCsv(bool uppercaseSuffixes = true)

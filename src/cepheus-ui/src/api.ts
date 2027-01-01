@@ -285,6 +285,53 @@ export const api = {
   },
   runIntegrityCheck: (gapFill = false) =>
     jsonFetch<ArchiveIntegrityReport>(`/api/integrity/check?gapFill=${gapFill}`, { method: 'POST' }),
+  getStorageInfo: () =>
+    jsonFetch<{
+      currentDirectory: string;
+      configuredDirectory: string;
+      defaultDirectory: string;
+      isCustom: boolean;
+      databasePath: string;
+      databaseSizeBytes: number;
+      snapshotsDirectory: string;
+      backupsDirectory: string;
+      shipsDirectory: string;
+      restartRequired: boolean;
+      canBrowse: boolean;
+    }>('/api/storage/info'),
+  openStorageFolder: (sub?: 'snapshots' | 'backups' | 'ships' | 'configured') =>
+    jsonFetch<{ ok: boolean; folderPath: string; message?: string }>(
+      sub ? `/api/storage/open?sub=${encodeURIComponent(sub)}` : '/api/storage/open',
+      { method: 'POST' }
+    ),
+  pickStorageFolder: () =>
+    jsonFetch<{ supported: boolean; selectedPath: string | null; message?: string }>('/api/storage/pick-folder', {
+      method: 'POST'
+    }),
+  setStorageDirectory: (targetDirectory: string, copyExistingData = true) =>
+    jsonFetch<{
+      ok: boolean;
+      currentDirectory: string;
+      configuredDirectory: string;
+      defaultDirectory: string;
+      isCustom: boolean;
+      restartRequired: boolean;
+      copiedFiles?: number;
+      message: string;
+    }>('/api/storage/directory', {
+      method: 'POST',
+      body: JSON.stringify({ targetDirectory, copyExistingData })
+    }),
+  resetStorageDirectory: () =>
+    jsonFetch<{
+      ok: boolean;
+      currentDirectory: string;
+      configuredDirectory: string;
+      defaultDirectory: string;
+      isCustom: boolean;
+      restartRequired: boolean;
+      message: string;
+    }>('/api/storage/reset', { method: 'POST' }),
   importBackupFolder: (folderPath: string) =>
     jsonFetch<{ progress: ImportProgress; stats: DatabaseStats }>('/api/import-folder', {
       method: 'POST',
