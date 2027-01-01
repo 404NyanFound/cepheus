@@ -2186,25 +2186,80 @@ export function App() {
     void selectSystemByAddress(rec.systemAddress, true, rec.bodyId !== null, rec.bodyId ?? undefined);
   };
 
-  // Fuel & Last Scoopable Star Route Guard
+  // Fuel & Last Scoopable Star Route Guard — only warns when within 5 jumps of an upcoming dry stretch
   const routeFuelGuard = useMemo(() => {
     const route = commander?.activeNavRoute ?? [];
     if (route.length === 0) return null;
-    let maxNonScoopStreak = 0;
+
+    const curIdx = commander?.currentSystemAddress
+      ? route.findIndex(w => w.systemAddress === commander.currentSystemAddress)
+      : -1;
+    const shipIdx = curIdx >= 0 ? curIdx : 0;
+
+    // Scan ONLY upcoming legs ahead of the ship to locate the next hazardous non-scoopable stretch
     let curStreak = 0;
-    let lastScoopableName: string | null = null;
-    for (const wp of route) {
+    let streakStartOffset = 0; // 0 = very next jump enters stretch
+    let lastScoopSeen: string | null = route[shipIdx]?.isScoopable ? route[shipIdx].displayName : null;
+    let nextHazard: {
+      streak: number;
+      jumpsUntilStretch: number;
+      lastScoopableName: string | null;
+      isAtLastScoopNow: boolean;
+    } | null = null;
+
+    for (let i = shipIdx + 1; i < route.length; i++) {
+      const wp = route[i];
+      const offset = i - (shipIdx + 1);
       if (wp.isScoopable) {
-        lastScoopableName = wp.displayName;
+        if (curStreak >= 3) {
+          nextHazard = {
+            streak: curStreak,
+            jumpsUntilStretch: streakStartOffset,
+            lastScoopableName: lastScoopSeen,
+            isAtLastScoopNow: streakStartOffset === 0 && Boolean(route[shipIdx]?.isScoopable)
+          };
+          break;
+        }
+        lastScoopSeen = wp.displayName;
         curStreak = 0;
       } else {
+        if (curStreak === 0) streakStartOffset = offset;
         curStreak++;
-        if (curStreak > maxNonScoopStreak) maxNonScoopStreak = curStreak;
       }
     }
-    const endsNonScoopable = !route[route.length - 1].isScoopable;
-    return { maxNonScoopStreak, lastScoopableName, endsNonScoopable, warning: maxNonScoopStreak >= 3 || (endsNonScoopable && curStreak >= 2) };
-  }, [commander?.activeNavRoute]);
+
+    // Handle a non-scoopable stretch that reaches the final destination
+    if (!nextHazard && curStreak >= 2) {
+      nextHazard = {
+        streak: curStreak,
+        jumpsUntilStretch: streakStartOffset,
+        lastScoopableName: lastScoopSeen,
+        isAtLastScoopNow: streakStartOffset === 0 && Boolean(route[shipIdx]?.isScoopable)
+      };
+    }
+
+    if (!nextHazard) {
+      return {
+        maxNonScoopStreak: 0,
+        jumpsUntilStretch: null as number | null,
+        lastScoopableName: lastScoopSeen,
+        isAtLastScoopNow: false,
+        warning: false
+      };
+    }
+
+    // Only alert when the CMDR is within 5 jumps of entering the non-scoopable stretch
+    const WARN_LEAD_JUMPS = 5;
+    const warning = nextHazard.jumpsUntilStretch <= WARN_LEAD_JUMPS;
+
+    return {
+      maxNonScoopStreak: nextHazard.streak,
+      jumpsUntilStretch: nextHazard.jumpsUntilStretch,
+      lastScoopableName: nextHazard.lastScoopableName,
+      isAtLastScoopNow: nextHazard.isAtLastScoopNow,
+      warning
+    };
+  }, [commander?.activeNavRoute, commander?.currentSystemAddress]);
 
   const prevLowFuelWarnRef = useRef<boolean>(false);
   useEffect(() => {
@@ -2312,7 +2367,22 @@ export function App() {
     };
   }, [portholeSize, portholePos, viewportWidth, isCompactWindow]);
   const hasActiveTrajectoryTape = (commander?.activeNavRoute?.length ?? 0) > 0;
-  const galaxyBottomPx = hasActiveTrajectoryTape ? 96 : 64;
+  const galaxyFooterRef = useRef<HTMLDivElement | null>(null);
+  const [galaxyFooterHeightPx, setGalaxyFooterHeightPx] = useState<number>(hasActiveTrajectoryTape ? 84 : 46);
+  useEffect(() => {
+    const el = galaxyFooterRef.current;
+    if (!el || mode !== 'galaxy') return;
+    const update = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h > 0) setGalaxyFooterHeightPx(h);
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [mode, hasActiveTrajectoryTape, routeFuelGuard?.warning, viewportWidth]);
+  const galaxyBottomPx = Math.max(hasActiveTrajectoryTape ? 96 : 64, galaxyFooterHeightPx + 20);
   const hudInsets = useMemo(
     () => ({
       left: showLeftSidebar ? 320 : 12,
@@ -3576,14 +3646,17 @@ export function App() {
           )}
 
           {/* BOTTOM NASA APOLLO/ARTEMIS MISSION TRAJECTORY TAPE & LEGEND BAR */}
-          <div className="pointer-events-auto absolute bottom-3 left-4 right-4 flex flex-col gap-1.5 px-3.5 py-2 rounded hud-panel text-xs mono">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <div
+            ref={galaxyFooterRef}
+            className="pointer-events-auto absolute bottom-3 left-4 right-4 flex flex-col gap-1.5 px-3.5 py-2 rounded hud-panel text-xs mono"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
               {commander && commander.activeNavRoute.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="px-1.5 py-0.5 rounded font-bold bg-white text-black flex items-center gap-1">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                  <span className="px-1.5 py-0.5 rounded font-bold bg-white text-black flex items-center gap-1 shrink-0">
                     <Navigation className="w-3 h-3" /> TRAJECTORY
                   </span>
-                  <span className="text-white">
+                  <span className="text-white shrink-0">
                     DEST:{' '}
                     <strong
                       className="cursor-pointer underline decoration-white/30 hover:decoration-white"
@@ -3597,12 +3670,12 @@ export function App() {
                       {commander.activeNavRoute[commander.activeNavRoute.length - 1].displayName}
                     </strong>
                   </span>
-                  <span className="px-1.5 py-0.5 rounded font-bold" style={{ background: 'var(--t-accent-soft)', color: 'var(--t-accent)' }}>
+                  <span className="px-1.5 py-0.5 rounded font-bold shrink-0" style={{ background: 'var(--t-accent-soft)', color: 'var(--t-accent)' }}>
                     {commander.activeNavRoute[commander.activeNavRoute.length - 1].starClass === 'H'
                       ? 'BLACK HOLE [H]'
                       : `CLASS ${commander.activeNavRoute[commander.activeNavRoute.length - 1].starClass}`}
                   </span>
-                  <span className="text-zinc-400">
+                  <span className="text-zinc-400 shrink-0">
                     · {(() => {
                       if (commander.remainingJumpsInRoute !== null && commander.remainingJumpsInRoute !== undefined) {
                         return `${commander.remainingJumpsInRoute} JUMP${commander.remainingJumpsInRoute === 1 ? '' : 'S'} LEFT`;
@@ -3615,15 +3688,22 @@ export function App() {
                     })()} ({commander.activeNavRoute.length} WAYPOINTS)
                   </span>
                   {routeFuelGuard?.warning && (
-                    <span className="px-2 py-0.5 rounded font-bold bg-amber-500/20 text-amber-300 border border-amber-400/50">
-                      ⚠ {routeFuelGuard.maxNonScoopStreak} NON-SCOOPABLE STRETCH
-                      {routeFuelGuard.lastScoopableName ? ` · LAST SCOOP: ${routeFuelGuard.lastScoopableName}` : ''}
+                    <span className="px-2 py-0.5 rounded font-bold bg-amber-500/20 text-amber-300 border border-amber-400/50 shrink-0">
+                      ⚠ {routeFuelGuard.maxNonScoopStreak} NON-SCOOPABLE{' '}
+                      {routeFuelGuard.jumpsUntilStretch === 0
+                        ? 'NEXT'
+                        : `IN ${routeFuelGuard.jumpsUntilStretch} JUMP${routeFuelGuard.jumpsUntilStretch === 1 ? '' : 'S'}`}
+                      {routeFuelGuard.lastScoopableName
+                        ? routeFuelGuard.isAtLastScoopNow
+                          ? ` · SCOOP HERE: ${routeFuelGuard.lastScoopableName}`
+                          : ` · LAST SCOOP: ${routeFuelGuard.lastScoopableName}`
+                        : ''}
                     </span>
                   )}
                   {!streamMode && (
                     <button
                       onClick={() => void api.checkRouteEdsm().then(r => setCommander(r.commander))}
-                      className="px-2 py-0.5 rounded border text-[11px] hover:bg-white/10 cursor-pointer text-white"
+                      className="px-2 py-0.5 rounded border text-[11px] hover:bg-white/10 cursor-pointer text-white shrink-0"
                       style={{ borderColor: 'var(--t-border-white)' }}
                     >
                       CHECK ROUTE ON EDSM
@@ -3637,7 +3717,7 @@ export function App() {
                 </div>
               )}
 
-              <div className="hidden md:flex items-center gap-3 text-zinc-400">
+              <div className="hidden md:flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-zinc-400">
                 <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full inline-block" style={{ background: 'var(--t-accent)' }} /> Visited Trail</span>
                 <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full inline-block border border-white" /> Unvisited</span>
                 <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full inline-block bg-purple-400" /> Phenomena</span>
