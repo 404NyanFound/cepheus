@@ -11,7 +11,7 @@ If you just want to run **C.E.P.H.E.U.S.** without installing `.NET` or `Node.js
 1. Visit **[GitHub Releases](https://github.com/404NyanFound/cepheus/releases)** and download the latest `Cepheus-win-x64-*.zip` (self-contained `.NET 11` runtime included).
 2. Extract the ZIP to a folder of your choice (e.g. `C:\Tools\Cepheus\`).
 3. Double-click **`Cepheus.exe`** (requires Windows 10/11 with Microsoft Edge WebView2 Runtime, pre-installed on Windows 11).
-4. Your *Elite Dangerous* journals are auto-detected at `%USERPROFILE%\Saved Games\Frontier Developments\Elite Dangerous` (or set a custom path in Settings).
+4. Your *Elite Dangerous* journals are auto-detected at `%USERPROFILE%\Saved Games\Frontier Developments\Elite Dangerous` (or set a custom path in Settings). **No *Elite Dangerous* installed?** You can still launch `Cepheus.exe`, open **`ARCHIVE → ★ NASA REAL`**, and explore 5,600+ real confirmed NASA exoplanet systems (`WASP-12`, `TRAPPIST-1`, `KELT-9`, `GJ 436`, etc.) in live 1:1 3D right away!
 5. To add custom 3D ship hull models (`.stl`/`.glb`) to a pre-built release so they **survive future updates automatically**, open **Settings → ARCHIVE → SHIPS** (or `%LocalAppData%\Cepheus\models\ships\`) and drop your ship models & optional `manifest.json` there (see Section 4 below).
 
 ---
@@ -117,6 +117,7 @@ Community-made *Elite Dangerous* ship models (typically `.stl` for 3D printing o
 All tokens, webhook URLs, and API keys are stored locally in `%LocalAppData%\Cepheus\cepheus.db` (or your chosen Data Directory) — never in repo files.
 
 * **Journal Directory:** Auto-detected on launch; override in **Settings → Telemetry & Journal**.
+* **NASA Exoplanet Archive (`★ NASA REAL`):** Keyless live TAP queries to `exoplanetarchive.ipac.caltech.edu` (`pscomppars`) — works out of the box with zero API keys or game files required.
 * **EDSM / Spansh / EDDN:** Public Spansh full-ephemeris lookups, 1,000 Ly Spansh sector radar, and EDDN live telemetry work without API keys. Add your EDSM Commander Name & API Key in **Settings → EDSM** for optional Journal v1 uplink.
 * **Discord:** Toggle Rich Presence or paste a Discord Webhook URL in **Settings → Discord** to auto-post full-resolution PNG Telemetry Plates.
 * **Twitch Chat Bot:** Enter your channel name, bot username, and OAuth/Refresh token in **Settings → Twitch** (supports automatic 4-hour OAuth rotation). Ready-to-paste Twitch About panel descriptions and banners live in [`assets/twitch-panels/`](assets/twitch-panels/twitch-panel-descriptions.md).
