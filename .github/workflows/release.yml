@@ -50,7 +50,7 @@ jobs:
         with:
           node-version: '22'
           cache: 'npm'
-          cache-dependency-path: 'src/edgps-ui/package-lock.json'
+          cache-dependency-path: 'src/cepheus-ui/package-lock.json'
 
       - name: Setup .NET 11 SDK
         uses: actions/setup-dotnet@v4
@@ -59,13 +59,13 @@ jobs:
 
       - name: Install frontend dependencies & build production UI
         run: |
-          npm --prefix src/edgps-ui ci
-          npm --prefix src/edgps-ui run build
+          npm --prefix src/cepheus-ui ci
+          npm --prefix src/cepheus-ui run build
 
-      - name: Sync production UI into EdGps.Server/wwwroot
+      - name: Sync production UI into Cepheus.Server/wwwroot
         run: |
-          if (Test-Path src/EdGps.Server/wwwroot) { Remove-Item -Recurse -Force src/EdGps.Server/wwwroot }
-          Copy-Item -Recurse -Force src/edgps-ui/dist src/EdGps.Server/wwwroot
+          if (Test-Path src/Cepheus.Server/wwwroot) { Remove-Item -Recurse -Force src/Cepheus.Server/wwwroot }
+          Copy-Item -Recurse -Force src/cepheus-ui/dist src/Cepheus.Server/wwwroot
 
       - name: Publish self-contained Windows x64 desktop bundle
         env:
@@ -73,7 +73,7 @@ jobs:
         run: |
           $stage = "release-stage/Cepheus"
           if (Test-Path release-stage) { Remove-Item -Recurse -Force release-stage }
-          dotnet publish src/EdGps.Desktop/EdGps.Desktop.csproj `
+          dotnet publish src/Cepheus.Desktop/Cepheus.Desktop.csproj `
             -c Release `
             -r win-x64 `
             --self-contained true `
@@ -126,7 +126,7 @@ jobs:
           3. Your *Elite Dangerous* journals are auto-detected at ``%USERPROFILE%\Saved Games\Frontier Developments\Elite Dangerous`` (editable in Settings).
           4. Want custom 3D ship hull models (``.stl``/``.glb``) or OBS Stream View setup? See **``SETUP.md``** inside the ZIP!
 
-          > Local SQLite archive & compact thumbnails are stored cleanly under ``%LocalAppData%\EdGPS\``; exported lossless PNG plates save to ``%USERPROFILE%\Pictures\CEPHEUS\``.
+          > Local SQLite archive, backups, compact thumbnails & drop-in 3D ship models are stored cleanly under ``%LocalAppData%\Cepheus\`` (configurable in Settings → Archive); exported lossless PNG plates save to ``%USERPROFILE%\Pictures\CEPHEUS\``.
           "@
 
           $exists = $false

@@ -12,14 +12,14 @@ If you just want to run **C.E.P.H.E.U.S.** without installing `.NET` or `Node.js
 2. Extract the ZIP to a folder of your choice (e.g. `C:\Tools\Cepheus\`).
 3. Double-click **`Cepheus.exe`** (requires Windows 10/11 with Microsoft Edge WebView2 Runtime, pre-installed on Windows 11).
 4. Your *Elite Dangerous* journals are auto-detected at `%USERPROFILE%\Saved Games\Frontier Developments\Elite Dangerous` (or set a custom path in Settings).
-5. To add custom 3D ship hull models (`.stl`/`.glb`) to a pre-built release, drop them into `wwwroot\models\ships\` beside `Cepheus.exe` and update `manifest.json` (see Section 4 below).
+5. To add custom 3D ship hull models (`.stl`/`.glb`) to a pre-built release so they **survive future updates automatically**, open **Settings → ARCHIVE → SHIPS** (or `%LocalAppData%\Cepheus\models\ships\`) and drop your ship models & optional `manifest.json` there (see Section 4 below).
 
 ---
 
 ## 1. Prerequisites (Building From Source)
 
 * **Windows 10 / 11 (x64)** with Microsoft Edge **WebView2 Runtime** (pre-installed on Windows 11).
-* **[.NET 11 SDK](https://dotnet.microsoft.com/download)** (or matching preview/release SDK targeted by `EdGps.sln`).
+* **[.NET 11 SDK](https://dotnet.microsoft.com/download)** (or matching preview/release SDK targeted by `Cepheus.sln`).
 * **[Node.js 20+ (LTS)](https://nodejs.org/)** and `npm`.
 * *Elite Dangerous* installed locally (journals are auto-detected at `%USERPROFILE%\Saved Games\Frontier Developments\Elite Dangerous`, or configurable in Settings).
 * *(Optional)* **Python 3.10+** with `edge-tts` if you want to regenerate the sci-fi AI voice clips.
@@ -33,10 +33,10 @@ Clone the repository and install frontend dependencies once:
 ```powershell
 git clone https://github.com/404NyanFound/cepheus.git
 cd cepheus
-npm --prefix src\edgps-ui install
+npm --prefix src\cepheus-ui install
 ```
 
-Run the one-command build script (compiles TypeScript/Vite, syncs the bundle into `src\EdGps.Server\wwwroot`, and builds the Release `.NET 11` desktop & server binaries):
+Run the one-command build script (compiles TypeScript/Vite, syncs the bundle into `src\Cepheus.Server\wwwroot`, and builds the Release `.NET 11` desktop & server binaries):
 
 ```powershell
 .\build.ps1
@@ -46,11 +46,11 @@ Run the one-command build script (compiles TypeScript/Vite, syncs the bundle int
 Run `Launch-Cepheus.bat` or launch the built desktop executable directly:
 
 ```text
-src\EdGps.Desktop\bin\Release\net11.0-windows\Cepheus.exe
+src\Cepheus.Desktop\bin\Release\net11.0-windows\Cepheus.exe
 ```
 
 * Press **`F11`** inside the window to toggle borderless fullscreen.
-* Local database, backups, and compact WebP Telemetry Plate thumbnails are stored automatically in `%LocalAppData%\EdGPS\`.
+* Local database (`cepheus.db`), backups, compact WebP Telemetry Plate thumbnails, and custom drop-in 3D ship models are stored cleanly in `%LocalAppData%\Cepheus\` (and can be relocated anytime with safe automatic migration in **Settings → ARCHIVE → Data Storage Directory**).
 * Full-resolution exported PNG Telemetry Plates save to `%USERPROFILE%\Pictures\CEPHEUS\`.
 
 ---
@@ -80,11 +80,8 @@ Community-made *Elite Dangerous* ship models (typically `.stl` for 3D printing o
 * **Sketchfab / Cults3D** — Many free `.glb` / `.gltf` / `.stl` fan meshes (always check each creator's license for personal/stream use).
 
 ### How to Install & Map a Ship Model
-1. Drop your `.stl`, `.glb`, or `.gltf` file into:
-   ```text
-   src\edgps-ui\public\models\ships\
-   ```
-2. Open [`src/edgps-ui/public/models/ships/manifest.json`](src/edgps-ui/public/models/ships/manifest.json) and add or update the entry matching the *Elite Dangerous* internal `Ship` identifier from your `Loadout` journal event (lowercase):
+1. Open **Settings → ARCHIVE** and click **`SHIPS`** (which opens `<DataDir>\models\ships\`, defaulting to `%LocalAppData%\Cepheus\models\ships\`), and drop your `.stl`, `.glb`, or `.gltf` file inside! *(You can also place them in `src\cepheus-ui\public\models\ships\` when building from source — files in `<DataDir>\models\ships\` always take priority and survive app updates.)*
+2. Optionally copy [`src/cepheus-ui/public/models/ships/manifest.json`](src/cepheus-ui/public/models/ships/manifest.json) into `<DataDir>\models\ships\manifest.json` and add or update the entry matching the *Elite Dangerous* internal `Ship` identifier from your `Loadout` journal event (lowercase):
    ```json
    {
      "ships": {
@@ -110,14 +107,14 @@ Community-made *Elite Dangerous* ship models (typically `.stl` for 3D printing o
    * **Common internal ship keys:** `type9_military` (Type-10 Defender), `mandalay`, `anaconda`, `krait_light` (Krait Phantom), `krait_mkii`, `asp` (Asp Explorer), `diamondbackxl` (DBX), `belugaliner`, `cutter`, `corvette`, `caspian` / newer ships match whatever `Loadout.Ship` logs.
    * **`rotDeg` `[rx, ry, rz]`:** Adjust in 90° steps so the ship's **nose points along `+Z`** and **dorsal top points along `+Y`**.
    * **`color`:** Base hull tint applied to untextured `.stl` meshes (ignored on textured `.glb`/`.gltf`).
-   * **`thrusters`** *(optional)*: Normalized `[x, y, z]` engine glow emitter positions on the stern.
-3. Rebuild with `.\build.ps1` (or copy the file into `src\EdGps.Server\wwwroot\models\ships\` and `src\EdGps.Desktop\bin\Release\net11.0-windows\wwwroot\models\ships\` and hit `Ctrl+F5`).
+   * **`thrusters`** *(optional)*: Normalized `[x, y, z]` engine glow emitter positions on the stern (auto-probed from the stern bulkhead if omitted).
+3. Press **`Ctrl+R`** in C.E.P.H.E.U.S. — your ship loads immediately!
 
 ---
 
 ## 5. Optional Integrations (Configured In-App via Settings)
 
-All tokens, webhook URLs, and API keys are stored locally in `%LocalAppData%\EdGPS\edgps.db` — never in repo files.
+All tokens, webhook URLs, and API keys are stored locally in `%LocalAppData%\Cepheus\cepheus.db` (or your chosen Data Directory) — never in repo files.
 
 * **Journal Directory:** Auto-detected on launch; override in **Settings → Telemetry & Journal**.
 * **EDSM / Spansh / EDDN:** Public Spansh full-ephemeris lookups, 1,000 Ly Spansh sector radar, and EDDN live telemetry work without API keys. Add your EDSM Commander Name & API Key in **Settings → EDSM** for optional Journal v1 uplink.
@@ -128,7 +125,7 @@ All tokens, webhook URLs, and API keys are stored locally in `%LocalAppData%\EdG
 
 ## 6. Regenerating Sci-Fi AI Voice Audio *(Optional)*
 
-All voice clips in `src\edgps-ui\public\voice\` are already included. If you want to customize or regenerate them:
+All voice clips in `src\cepheus-ui\public\voice\` are already included. If you want to customize or regenerate them:
 
 ```powershell
 pip install edge-tts

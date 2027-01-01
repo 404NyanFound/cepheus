@@ -1,2 +1,2 @@
 @echo off
-start "" "%~dp0src\EdGps.Desktop\bin\Release\net11.0-windows\Cepheus.exe"
+start "" "%~dp0src\Cepheus.Desktop\bin\Release\net11.0-windows\Cepheus.exe"

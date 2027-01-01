@@ -61,7 +61,7 @@
 
 ### 3. Scientific Telemetry Plates & Hybrid Storage Pipeline
 * **Multi-Inset Option B Engineering Blueprints:** When 2+ phenomena share a spot, C.E.P.H.E.U.S. automatically captures up to 2 synchronous **telephoto 1:1 zoomed inset windows** (with exact zoom ratios, dashed JWST-style zoom brackets, and hollow non-occluding optical reticles) in a single render pass.
-* **Smart Hybrid Storage:** Stores compact **`640×360` WebP thumbnails (~25 KB)** locally in `%LocalAppData%\EdGPS\Snapshots` for fast Atlas browsing, uploads **full-resolution lossless PNGs** directly from RAM to Discord webhooks and the Stream View FIFO showcase (auto-discarded from RAM after display), and supports one-click on-demand **`EXPORT PNG → Pictures\CEPHEUS\`** at full `1080p / 2K / 4K`.
+* **Smart Hybrid Storage:** Stores compact **`640×360` WebP thumbnails (~25 KB)** locally in `%LocalAppData%\Cepheus\Snapshots` (or your custom Data Directory configured in **Settings → ARCHIVE**) for fast Atlas browsing, uploads **full-resolution lossless PNGs** directly from RAM to Discord webhooks and the Stream View FIFO showcase (auto-discarded from RAM after display), and supports one-click on-demand **`EXPORT PNG → Pictures\CEPHEUS\`** at full `1080p / 2K / 4K`.
 
 ### 4. Exploration Atlas, Archive Simulator & Ship Diagnostics
 * **Cartographic Archive Simulator:** Query your full local SQLite archive by star class, world type, rings, hotspots, volcanism, or bio/geo signals — or look up and simulate *any* unvisited system in the galaxy via **Spansh full-ephemeris** and **EDSM**.

@@ -1,6 +1,6 @@
 """
-EdGPS v2 Sci-Fi AI Voice Generator (by 404NyanFound)
-Generates clean futuristic ship-AI voice callouts into src/edgps-ui/public/voice/.
+C.E.P.H.E.U.S. Sci-Fi AI Voice Generator (by 404NyanFound)
+Generates clean futuristic ship-AI voice callouts into src/cepheus-ui/public/voice/.
 Uses edge-tts neural voices when available, falling back to Windows SAPI + sci-fi holographic DSP.
 """
 import asyncio
@@ -11,7 +11,7 @@ import subprocess
 import sys
 import wave
 
-OUT_DIR = os.path.join(os.path.dirname(__file__), "..", "src", "edgps-ui", "public", "voice")
+OUT_DIR = os.path.join(os.path.dirname(__file__), "..", "src", "cepheus-ui", "public", "voice")
 os.makedirs(OUT_DIR, exist_ok=True)
 
 VOICE_LINES = {

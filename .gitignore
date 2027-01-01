@@ -354,7 +354,7 @@ $RECYCLE.BIN/
 # Windows shortcuts
 *.lnk
 
-# Ignore local folders (root-anchored so src/edgps-ui is NEVER ignored on case-insensitive Windows!)
+# Ignore local folders (root-anchored)
 /systems/
 /edlogs/
 /EdGPS-*/
@@ -362,8 +362,8 @@ $RECYCLE.BIN/
 
 # Node / Vite / TypeScript build artifacts
 node_modules/
-src/edgps-ui/dist/
-src/EdGps.Server/wwwroot/
+src/cepheus-ui/dist/
+src/Cepheus.Server/wwwroot/
 *.tsbuildinfo
 
 # Local SQLite databases & secrets

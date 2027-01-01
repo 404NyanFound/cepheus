@@ -27,7 +27,7 @@ jobs:
         with:
           node-version: '22'
           cache: 'npm'
-          cache-dependency-path: 'src/edgps-ui/package-lock.json'
+          cache-dependency-path: 'src/cepheus-ui/package-lock.json'
 
       - name: Setup .NET 11 SDK
         uses: actions/setup-dotnet@v4
@@ -36,17 +36,17 @@ jobs:
 
       - name: Install frontend dependencies & build UI
         run: |
-          npm --prefix src/edgps-ui ci
-          npm --prefix src/edgps-ui run build
+          npm --prefix src/cepheus-ui ci
+          npm --prefix src/cepheus-ui run build
 
-      - name: Sync UI bundle into EdGps.Server/wwwroot
+      - name: Sync UI bundle into Cepheus.Server/wwwroot
         run: |
-          if (Test-Path src/EdGps.Server/wwwroot) { Remove-Item -Recurse -Force src/EdGps.Server/wwwroot }
-          Copy-Item -Recurse -Force src/edgps-ui/dist src/EdGps.Server/wwwroot
+          if (Test-Path src/Cepheus.Server/wwwroot) { Remove-Item -Recurse -Force src/Cepheus.Server/wwwroot }
+          Copy-Item -Recurse -Force src/cepheus-ui/dist src/Cepheus.Server/wwwroot
 
       - name: Build .NET 11 Release solution & run xUnit tests
         env:
           DOTNET_CLI_TELEMETRY_OPTOUT: '1'
         run: |
-          dotnet build EdGps.sln -c Release --nologo
-          dotnet test src/EdGps.Tests/EdGps.Tests.csproj -c Release --no-build --nologo
+          dotnet build Cepheus.sln -c Release --nologo
+          dotnet test src/Cepheus.Tests/Cepheus.Tests.csproj -c Release --no-build --nologo
